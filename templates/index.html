@@ -45,29 +45,7 @@
     </section>
 
     <section class="card">
-      <form id="search-form" class="row" autocomplete="off">
-        <input id="search-q" type="search" placeholder="제목으로 검색 (예: 가수 이름 + 곡 제목)" maxlength="200">
-        <button id="btn-search" type="submit">검색</button>
-      </form>
-      <div id="search-box" hidden>
-        <div class="row between search-tools">
-          <div class="row">
-            <label class="check"><input id="search-all" type="checkbox"> 전체 선택</label>
-            <label class="check"><input id="search-short" type="checkbox"> 10분 넘는 영상 숨기기</label>
-          </div>
-          <button id="btn-search-dl" class="primary small-primary" disabled>선택 항목 다운로드</button>
-        </div>
-        <ul id="search-results" class="results"></ul>
-        <div class="row center"><button id="btn-more" class="ghost" hidden>더 보기</button></div>
-      </div>
-      <p id="search-msg" class="hint"></p>
-    </section>
-
-    <section class="card">
-      <label for="urls" class="label">유튜브 링크 (한 줄에 하나)</label>
-      <textarea id="urls" rows="5" placeholder="https://www.youtube.com/watch?v=...&#10;https://youtu.be/...&#10;https://music.youtube.com/watch?v=..."></textarea>
-      <p id="url-msg" class="hint"></p>
-
+      <h2>다운로드 설정</h2>
       <div class="options">
         <label>형식
           <select id="format">
@@ -95,11 +73,38 @@
             <button id="btn-choose" type="button">폴더 선택…</button>
           </span>
         </label>
-        <label class="check"><input id="playlist" type="checkbox"> 재생목록 전체 받기</label>
       </div>
       <p id="best-hint" class="hint" hidden>1440p·4K 영상은 용량이 크고, QuickTime 같은 기본 플레이어에서 재생되지 않을 수 있습니다.</p>
-      <div class="row end">
-        <button id="btn-download" class="primary">다운로드</button>
+      <p id="options-msg" class="hint">검색과 링크 다운로드에 모두 적용됩니다.</p>
+    </section>
+
+    <section class="card">
+      <form id="search-form" class="row" autocomplete="off">
+        <input id="search-q" type="search" placeholder="제목으로 검색 (예: 가수 이름 + 곡 제목)" maxlength="200">
+        <button id="btn-search" type="submit">검색</button>
+      </form>
+      <div id="search-box" hidden>
+        <div class="row between search-tools">
+          <div class="row">
+            <label class="check"><input id="search-all" type="checkbox"> 전체 선택</label>
+            <label class="check"><input id="search-short" type="checkbox"> 10분 넘는 영상 숨기기</label>
+          </div>
+          <button id="btn-search-dl" class="primary small-primary" disabled>선택 항목 다운로드</button>
+        </div>
+        <ul id="search-results" class="results"></ul>
+        <div class="row center"><button id="btn-more" class="ghost" hidden>더 보기</button></div>
+      </div>
+      <p id="search-msg" class="hint"></p>
+    </section>
+
+    <section class="card">
+      <label for="urls" class="label">유튜브 링크 (한 줄에 하나)</label>
+      <textarea id="urls" rows="5" placeholder="https://www.youtube.com/watch?v=...&#10;https://youtu.be/...&#10;https://music.youtube.com/watch?v=..."></textarea>
+      <p id="url-msg" class="hint"></p>
+
+      <div class="row between wrap link-actions">
+        <label class="check"><input id="playlist" type="checkbox"> 재생목록 전체 받기</label>
+        <button id="btn-download" class="primary" disabled>링크 다운로드</button>
       </div>
     </section>
 

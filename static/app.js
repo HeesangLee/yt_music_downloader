@@ -144,26 +144,45 @@ async function poll() {
 }
 
 // ---------- 이벤트
+// 받을 수 있는 링크가 있을 때만 다운로드 버튼을 켠다
+let submitting = false;
+function updateDownloadButton() {
+  $("btn-download").disabled = submitting || !parseUrls($("urls").value).valid.length;
+}
+
+function showOptionsMsg(text, isErr) {
+  $("options-msg").textContent = text;
+  $("options-msg").className = "hint" + (isErr ? " err" : "");
+}
+
 $("btn-download").addEventListener("click", async () => {
   const { valid, invalid } = parseUrls($("urls").value);
   if (!valid.length) {
     showUrlMsg(invalid.length ? `유튜브 링크가 아닙니다:\n${invalid.join("\n")}` : "링크를 입력하세요.", true);
     return;
   }
-  const btn = $("btn-download");
-  btn.disabled = true;
-  const res = await api("/api/download", {
-    urls: valid, ...downloadOptions(), playlist: $("playlist").checked,
-  });
-  btn.disabled = false;
+  submitting = true;
+  updateDownloadButton();
+  let res;
+  try {
+    res = await api("/api/download", {
+      urls: valid, ...downloadOptions(), playlist: $("playlist").checked,
+    });
+  } catch (_) {
+    res = { ok: false, error: "서버에 연결하지 못했습니다." };
+  }
+  submitting = false;
+  updateDownloadButton();
   if (!res.ok) { showUrlMsg(res.error || "요청 실패", true); return; }
   const skipped = invalid.concat(res.invalid || []);
   showUrlMsg(`${res.added}개 추가됨` + (skipped.length ? `\n제외된 잘못된 링크:\n${skipped.join("\n")}` : ""), skipped.length > 0);
   $("urls").value = skipped.join("\n");
+  updateDownloadButton();
   pollDelay = 300;
 });
 
 $("urls").addEventListener("input", () => {
+  updateDownloadButton();
   const { valid, invalid } = parseUrls($("urls").value);
   if (!valid.length && !invalid.length) return showUrlMsg("", false);
   showUrlMsg(`유효 ${valid.length}개` + (invalid.length ? ` · 잘못된 링크 ${invalid.length}개 (제외됨)` : ""), invalid.length > 0);
@@ -182,9 +201,9 @@ $("btn-choose").addEventListener("click", async () => {
   btn.textContent = "폴더 선택…";
   if (res.ok) {
     $("out-dir").value = res.path;
-    showUrlMsg(`저장 폴더: ${res.path}`, false);
+    showOptionsMsg("저장 폴더를 바꿨습니다.", false);
   } else if (!res.cancelled) {
-    showUrlMsg(res.error || "폴더를 선택하지 못했습니다.", true);
+    showOptionsMsg(res.error || "폴더를 선택하지 못했습니다.", true);
   }
 });
 
@@ -448,4 +467,5 @@ loadAppUpdate();
 // 서버가 주기적으로 확인한 결과를 화면에 반영 (탭으로 돌아왔을 때도)
 setInterval(() => { if (!installing) loadAppUpdate(); }, 5 * 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !installing) loadAppUpdate(); });
+window.addEventListener("pageshow", updateDownloadButton); // 새로고침 뒤 브라우저가 복원한 링크도 반영
 poll();

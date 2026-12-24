@@ -34,16 +34,16 @@ textarea { resize: vertical; font-family: ui-monospace, Menlo, Consolas, monospa
 .folder-row { gap: 6px; }
 .folder-row input { flex: 1; min-width: 0; }
 .folder-row button { padding: 8px 12px; }
-.options .check { flex-direction: row; align-items: center; gap: 6px; padding-bottom: 8px; color: var(--text); }
 .row { display: flex; gap: 8px; align-items: center; }
 .row.between { justify-content: space-between; }
-.row.end { justify-content: flex-end; margin-top: 12px; }
+.link-actions { margin-top: 12px; }
+.link-actions .check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 button { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--card);
   color: var(--text); font: inherit; cursor: pointer; white-space: nowrap; }
-button:hover { border-color: var(--muted); }
+button:hover:not(:disabled) { border-color: var(--muted); }
 button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 9px 22px; }
-button.primary:hover { background: var(--accent-d); }
+button.primary:hover:not(:disabled) { background: var(--accent-d); }
 button.ghost { background: transparent; }
 button.small { padding: 3px 10px; font-size: 12px; }
 .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; white-space: pre-line; }
