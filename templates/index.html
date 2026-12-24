@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>유튜브 음원 다운로더</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <h1>유튜브 음원 다운로더</h1>
+    <div class="env">
+      <span id="env-ytdlp">yt-dlp: …</span>
+      <span id="env-ffmpeg" class="pill">ffmpeg: 확인 중</span>
+      <span id="env-deno" class="pill">deno: 확인 중</span>
+      <button id="btn-update" class="ghost">yt-dlp 업데이트</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="ffmpeg-banner" class="banner" hidden>
+      <strong>ffmpeg를 찾지 못했습니다.</strong> MP3 변환에 꼭 필요합니다.
+      <p id="ffmpeg-hint" class="hint"></p>
+      <div class="row">
+        <input id="ffmpeg-path" type="text" placeholder="ffmpeg 실행파일 또는 bin 폴더 경로">
+        <button id="btn-ffmpeg">경로 적용</button>
+      </div>
+      <p id="ffmpeg-msg" class="hint"></p>
+    </section>
+
+    <section id="update-result" class="notice" hidden>
+      <div class="row between"><strong id="update-msg"></strong><button class="ghost small" id="btn-update-close">닫기</button></div>
+      <pre id="update-output"></pre>
+    </section>
+
+    <section class="card">
+      <form id="search-form" class="row" autocomplete="off">
+        <input id="search-q" type="search" placeholder="제목으로 검색 (예: 가수 이름 + 곡 제목)" maxlength="200">
+        <button id="btn-search" type="submit">검색</button>
+      </form>
+      <div id="search-box" hidden>
+        <div class="row between search-tools">
+          <div class="row">
+            <label class="check"><input id="search-all" type="checkbox"> 전체 선택</label>
+            <label class="check"><input id="search-short" type="checkbox"> 10분 넘는 영상 숨기기</label>
+          </div>
+          <button id="btn-search-dl" class="primary small-primary" disabled>선택 항목 다운로드</button>
+        </div>
+        <ul id="search-results" class="results"></ul>
+        <div class="row center"><button id="btn-more" class="ghost" hidden>더 보기</button></div>
+      </div>
+      <p id="search-msg" class="hint"></p>
+    </section>
+
+    <section class="card">
+      <label for="urls" class="label">유튜브 링크 (한 줄에 하나)</label>
+      <textarea id="urls" rows="5" placeholder="https://www.youtube.com/watch?v=...&#10;https://youtu.be/...&#10;https://music.youtube.com/watch?v=..."></textarea>
+      <p id="url-msg" class="hint"></p>
+
+      <div class="options">
+        <label>음질
+          <select id="quality">
+            <option value="128">128 kbps</option>
+            <option value="192">192 kbps</option>
+            <option value="320">320 kbps</option>
+          </select>
+        </label>
+        <label class="grow">저장 폴더
+          <span class="row folder-row">
+            <input id="out-dir" type="text" spellcheck="false">
+            <button id="btn-choose" type="button">폴더 선택…</button>
+          </span>
+        </label>
+        <label class="check"><input id="playlist" type="checkbox"> 재생목록 전체 받기</label>
+      </div>
+      <div class="row end">
+        <button id="btn-download" class="primary">다운로드</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row between">
+        <h2>진행 상황</h2>
+        <div class="row">
+          <button id="btn-open" class="ghost" hidden>폴더 열기</button>
+          <button id="btn-clear" class="ghost">완료 항목 지우기</button>
+        </div>
+      </div>
+      <table class="jobs">
+        <thead><tr><th>제목</th><th class="w-status">상태</th><th class="w-prog">진행률</th><th class="w-speed">속도</th></tr></thead>
+        <tbody id="jobs"><tr class="empty"><td colspan="4">아직 작업이 없습니다.</td></tr></tbody>
+      </table>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

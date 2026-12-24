@@ -1,0 +1,430 @@
+"""yt-dlp 래퍼: 설정, URL 검증, 작업 큐, 진행 상태."""
+from __future__ import annotations
+
+import itertools
+import json
+import queue
+import re
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import yt_dlp
+from yt_dlp.utils import DownloadError
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_PATH = BASE_DIR / "config.json"
+QUALITIES = ("128", "192", "320")
+
+DEFAULT_CONFIG = {
+    "quality": "192",
+    "out_dir": str(Path.home() / "Downloads" / "yt_mp3"),
+    "playlist": False,
+    "ffmpeg_path": "",
+    # 회사망 SSL 검사로 인증서 오류가 계속될 때만 true (보안상 최후의 수단)
+    "no_check_certificate": False,
+}
+
+
+# ---------------------------------------------------------------- 설정
+_config_lock = threading.Lock()
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+    except FileNotFoundError:
+        save_config(cfg)
+    except (OSError, ValueError):
+        print("[경고] config.json을 읽지 못해 기본 설정을 사용합니다.", flush=True)
+    if str(cfg.get("quality")) not in QUALITIES:
+        cfg["quality"] = DEFAULT_CONFIG["quality"]
+    cfg["quality"] = str(cfg["quality"])
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    with _config_lock:
+        clean = {k: cfg.get(k, v) for k, v in DEFAULT_CONFIG.items()}
+        CONFIG_PATH.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- URL 검증
+_YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def classify_url(url: str) -> str | None:
+    """'video' / 'playlist' / None(유효하지 않음)."""
+    try:
+        u = urlparse(url if "://" in url else "https://" + url)
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or (u.hostname or "").lower() not in _YT_HOSTS:
+        return None
+    host = u.hostname.lower()
+    qs = parse_qs(u.query)
+    if host == "youtu.be":
+        return "video" if _ID_RE.match(u.path.strip("/")) else None
+    if u.path == "/watch":
+        return "video" if _ID_RE.match(qs.get("v", [""])[0]) else None
+    if u.path == "/playlist":
+        return "playlist" if qs.get("list", [""])[0] else None
+    m = re.match(r"^/(shorts|live)/([A-Za-z0-9_-]{11})/?$", u.path)
+    if m:
+        return "video"
+    return None
+
+
+def normalize_urls(text_or_list) -> tuple[list[str], list[str]]:
+    """줄바꿈 구분 입력 → (유효 URL, 잘못된 URL). 빈 줄·중복 제거."""
+    lines = text_or_list.splitlines() if isinstance(text_or_list, str) else list(text_or_list)
+    valid, invalid, seen = [], [], set()
+    for raw in lines:
+        url = str(raw).strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        if "://" not in url:
+            url = "https://" + url
+        (valid if classify_url(url) else invalid).append(url)
+    return valid, invalid
+
+
+# ---------------------------------------------------------------- 오류 메시지
+_ERROR_RULES = [
+    (("private video", "video is private"), "비공개 영상입니다."),
+    (("confirm your age", "age-restricted", "inappropriate for some users"), "연령 제한 영상이라 로그인 없이 받을 수 없습니다."),
+    (("members-only", "join this channel", "members only"), "채널 멤버십 전용 영상입니다."),
+    (("not a bot",), "유튜브가 봇 확인을 요구합니다. 잠시 후 다시 시도하거나 yt-dlp를 업데이트하세요."),
+    (("ffmpeg", "ffprobe"), "ffmpeg가 없거나 실행할 수 없습니다. 상단 경고를 확인하세요."),
+    (("certificate_verify_failed", "certificate verify failed", "ssl:"), "SSL 인증서 오류입니다. 회사망 보안 검사 환경일 수 있습니다 (README 참고)."),
+    (("premieres in", "live event", "is live", "this live"), "라이브/예정된 방송은 받을 수 없습니다."),
+    (("not available in your country", "available in your country", "geo restrict", "geo-restrict"), "지역 제한으로 받을 수 없는 영상입니다."),
+    (("copyright",), "저작권 문제로 삭제된 영상입니다."),
+    (("video unavailable", "video is unavailable", "is not available", "has been removed", "does not exist", "account associated"), "영상을 찾을 수 없습니다 (삭제됐거나 비공개)."),
+    (("http error 403", "forbidden"),
+     "유튜브가 다운로드를 거부했습니다(403). 자동으로 여러 번 다시 시도했지만 실패했습니다. "
+     "잠시 후 '다시 시도'를 누르고, 계속되면 yt-dlp를 업데이트하세요."),
+    (("http error 429", "too many requests"), "요청이 너무 많습니다(429). 잠시 후 다시 시도하세요."),
+    (("requested format is not available", "no video formats", "only images are available"),
+     "받을 수 있는 음원 형식이 없습니다. yt-dlp를 업데이트해 보세요."),
+    (("permission denied", "access is denied", "errno 13"), "저장 폴더에 쓸 권한이 없습니다."),
+    (("no space left", "errno 28"), "디스크 공간이 부족합니다."),
+    (("timed out", "getaddrinfo", "name or service not known", "nodename nor servname",
+      "connection", "network is unreachable", "urlopen error", "remote end closed"),
+     "네트워크 오류입니다. 인터넷 연결을 확인하세요."),
+]
+
+
+def humanize_error(msg: str) -> str:
+    low = (msg or "").lower()
+    for keys, text in _ERROR_RULES:
+        if any(k in low for k in keys):
+            return text
+    short = re.sub(r"^\s*ERROR:\s*", "", msg or "").strip().splitlines()
+    return "알 수 없는 오류: " + (short[0][:150] if short else "원인 불명")
+
+
+# ---------------------------------------------------------------- 작업
+STATUS_WAITING = "대기"
+STATUS_DOWNLOADING = "다운로드 중"
+STATUS_CONVERTING = "변환 중"
+STATUS_DONE = "완료"
+STATUS_FAILED = "실패"
+STATUS_SKIPPED = "건너뜀"
+_ACTIVE = {STATUS_WAITING, STATUS_DOWNLOADING, STATUS_CONVERTING}
+
+_ids = itertools.count(1)
+MAX_ATTEMPTS = 3
+RETRY_DELAY = 3  # 초 (시도할 때마다 늘어남)
+
+
+def _is_retryable(msg: str) -> bool:
+    low = msg.lower()
+    return "http error 403" in low or "forbidden" in low
+
+
+@dataclass
+class Job:
+    url: str
+    quality: str
+    out_dir: str
+    playlist: bool
+    id: int = field(default_factory=lambda: next(_ids))
+    title: str = ""
+    status: str = STATUS_WAITING
+    progress: float = 0.0
+    speed: str = ""
+    message: str = ""
+    filename: str = ""
+
+    def public(self) -> dict:
+        d = asdict(self)
+        d["title"] = self.title or self.url
+        return d
+
+
+class _Logger:
+    """yt-dlp 출력을 콘솔에 최소한으로 (디버그 출력 숨김)."""
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        print(f"[yt-dlp 경고] {msg}", flush=True)
+
+    def error(self, msg):
+        print(f"[yt-dlp 오류] {msg}", flush=True)
+
+
+def _fmt_speed(bps) -> str:
+    if not bps:
+        return ""
+    for unit in ("B/s", "KB/s", "MB/s", "GB/s"):
+        if bps < 1024:
+            return f"{bps:.0f} {unit}" if unit == "B/s" else f"{bps:.1f} {unit}"
+        bps /= 1024
+    return f"{bps:.1f} TB/s"
+
+
+class DownloadManager:
+    def __init__(self, get_ffmpeg, get_config, get_deno=lambda: None):
+        self._get_ffmpeg = get_ffmpeg  # () -> Path | None
+        self._get_deno = get_deno  # () -> Path | None
+        self._get_config = get_config  # () -> dict
+        self._jobs: list[Job] = []
+        self._lock = threading.Lock()
+        self._queue: "queue.Queue[Job]" = queue.Queue()
+        self._last_out_dir: str = ""
+        threading.Thread(target=self._worker, name="downloader", daemon=True).start()
+
+    # ---- 외부 API
+    def submit(self, urls: list[str], quality: str, out_dir: str, playlist: bool) -> list[Job]:
+        jobs = [Job(url=u, quality=quality, out_dir=out_dir, playlist=playlist) for u in urls]
+        with self._lock:
+            self._jobs.extend(jobs)
+            self._last_out_dir = out_dir
+        for j in jobs:
+            self._queue.put(j)
+        return jobs
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            jobs = [j.public() for j in self._jobs]
+            busy = any(j.status in _ACTIVE for j in self._jobs)
+            last = self._last_out_dir
+        return {"jobs": jobs, "busy": busy, "last_out_dir": last}
+
+    def retry(self, job_id: int) -> bool:
+        """실패한 작업을 다시 대기열에 넣는다."""
+        with self._lock:
+            job = next((j for j in self._jobs if j.id == job_id), None)
+            if not job or job.status != STATUS_FAILED:
+                return False
+            job.status, job.progress, job.speed, job.message = STATUS_WAITING, 0.0, "", ""
+        self._queue.put(job)
+        return True
+
+    def clear_finished(self) -> None:
+        with self._lock:
+            self._jobs = [j for j in self._jobs if j.status in _ACTIVE]
+
+    @property
+    def last_out_dir(self) -> str:
+        return self._last_out_dir
+
+    # ---- 내부
+    def _update(self, job: Job, **kw) -> None:
+        with self._lock:
+            for k, v in kw.items():
+                setattr(job, k, v)
+
+    def _worker(self) -> None:
+        while True:
+            job = self._queue.get()
+            try:
+                self._process(job)
+            except Exception as e:  # 한 곡 실패가 전체를 멈추지 않게
+                print(f"[오류] {job.url}: {e}", flush=True)
+                self._update(job, status=STATUS_FAILED, message=humanize_error(str(e)), speed="")
+            finally:
+                self._queue.task_done()
+
+    def _base_opts(self, job: Job) -> dict:
+        cfg = self._get_config()
+        opts = {
+            "format": "bestaudio/best",
+            "paths": {"home": str(Path(job.out_dir))},
+            "outtmpl": "%(title)s.%(ext)s",
+            "windowsfilenames": True,
+            "writethumbnail": True,
+            "noplaylist": not job.playlist,
+            "postprocessors": [
+                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": job.quality},
+                {"key": "FFmpegMetadata", "add_metadata": True},
+                {"key": "EmbedThumbnail"},
+            ],
+            "logger": _Logger(),
+            "noprogress": True,
+            "quiet": True,
+            "retries": 5,
+            "socket_timeout": 30,
+        }
+        ff = self._get_ffmpeg()
+        if ff:
+            opts["ffmpeg_location"] = str(ff)
+        deno = self._get_deno()
+        if deno:  # PATH에 없어도(winget 직후 등) 찾은 경로를 직접 지정
+            opts["js_runtimes"] = {"deno": {"path": str(deno)}}
+        if cfg.get("no_check_certificate"):
+            opts["nocheckcertificate"] = True
+        return opts
+
+    def _process(self, job: Job) -> None:
+        ffmpeg = self._get_ffmpeg()
+        if not ffmpeg:
+            self._update(job, status=STATUS_FAILED, message="ffmpeg가 없어 MP3로 변환할 수 없습니다. 상단 경고를 확인하세요.")
+            return
+        out_dir = Path(job.out_dir).expanduser()
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._update(job, status=STATUS_FAILED, message=humanize_error(str(e)) + f" ({out_dir})")
+            return
+        job.out_dir = str(out_dir)
+
+        self._update(job, status=STATUS_DOWNLOADING, message="정보 가져오는 중…")
+        opts = self._base_opts(job)
+        if job.playlist:
+            opts["extract_flat"] = "in_playlist"
+
+        # 유튜브가 가끔 거부(403)되는 주소를 주는 경우가 있음 → 정보를 새로 받아(새 주소) 다시 시도.
+        # yt-dlp는 403을 자체 재시도하지 않는다.
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(job.url, download=False)
+                    if info.get("_type") == "playlist":
+                        self._expand_playlist(job, info)
+                        return
+                    self._download_one(job, info, opts)
+                return
+            except DownloadError as e:
+                msg = str(e)
+                if _is_retryable(msg) and attempt < MAX_ATTEMPTS:
+                    print(f"[재시도] {job.url}: 403 → {attempt + 1}/{MAX_ATTEMPTS}번째 시도", flush=True)
+                    self._update(job, status=STATUS_DOWNLOADING, progress=0.0, speed="",
+                                 message=f"유튜브가 거부(403) — 새 주소로 다시 시도 중 ({attempt + 1}/{MAX_ATTEMPTS})…")
+                    time.sleep(RETRY_DELAY * attempt)
+                    continue
+                self._update(job, status=STATUS_FAILED, message=humanize_error(msg), speed="")
+                return
+
+    def _expand_playlist(self, job: Job, info: dict) -> None:
+        entries = [e for e in (info.get("entries") or []) if e]
+        children = []
+        for e in entries:
+            url = e.get("url") or e.get("webpage_url")
+            if not url and e.get("id"):
+                url = f"https://www.youtube.com/watch?v={e['id']}"
+            if not url:
+                continue
+            children.append(Job(url=url, quality=job.quality, out_dir=job.out_dir, playlist=False,
+                                title=e.get("title") or ""))
+        with self._lock:
+            idx = self._jobs.index(job) + 1
+            self._jobs[idx:idx] = children
+            job.title = f"[재생목록] {info.get('title') or job.url}"
+            job.status = STATUS_DONE
+            job.progress = 100.0
+            job.message = f"{len(children)}곡을 대기열에 추가했습니다."
+        for c in children:
+            self._queue.put(c)
+
+    def _download_one(self, job: Job, info: dict, opts: dict) -> None:
+        title = info.get("title") or job.url
+        with yt_dlp.YoutubeDL({**opts, "extract_flat": False}) as ydl:
+            target = Path(ydl.prepare_filename(info)).with_suffix(".mp3")
+            self._update(job, title=title, filename=target.name, message="")
+            if target.exists():
+                self._update(job, status=STATUS_SKIPPED, progress=100.0, message="이미 있음")
+                return
+
+            def on_progress(d):
+                if d.get("status") == "downloading":
+                    total = d.get("total_bytes") or d.get("total_bytes_estimate")
+                    pct = (d.get("downloaded_bytes", 0) / total * 100) if total else job.progress
+                    self._update(job, status=STATUS_DOWNLOADING, progress=min(pct, 99.0),
+                                 speed=_fmt_speed(d.get("speed")))
+                elif d.get("status") == "finished":
+                    self._update(job, progress=100.0, speed="")
+
+            def on_pp(d):
+                if d.get("status") == "started" and d.get("postprocessor") in (
+                        "ExtractAudio", "Metadata", "EmbedThumbnail", "FFmpegExtractAudio"):
+                    self._update(job, status=STATUS_CONVERTING, progress=100.0, speed="")
+
+            ydl.add_progress_hook(on_progress)
+            ydl.add_postprocessor_hook(on_pp)
+            ydl.process_ie_result(info, download=True)
+
+        if target.exists():
+            self._update(job, status=STATUS_DONE, progress=100.0, speed="", message="")
+        else:
+            self._update(job, status=STATUS_FAILED, speed="", message="MP3 파일이 만들어지지 않았습니다.")
+
+
+# ---------------------------------------------------------------- 검색
+SEARCH_PAGE_SIZE = 10
+SEARCH_MAX_QUERY = 200
+
+
+def search_youtube(query: str, page: int = 1, deno=None, no_check_certificate: bool = False) -> dict:
+    """유튜브에서 제목으로 검색 (영상은 받지 않고 목록만). page는 1부터."""
+    query = " ".join((query or "").split())[:SEARCH_MAX_QUERY]
+    if not query:
+        return {"ok": False, "error": "검색어를 입력하세요."}
+    page = max(1, min(int(page or 1), 10))
+    start = (page - 1) * SEARCH_PAGE_SIZE + 1
+    end = page * SEARCH_PAGE_SIZE
+    opts = {
+        "quiet": True, "logger": _Logger(), "skip_download": True,
+        "extract_flat": True, "playlist_items": f"{start}:{end}", "socket_timeout": 20,
+    }
+    if deno:
+        opts["js_runtimes"] = {"deno": {"path": str(deno)}}
+    if no_check_certificate:
+        opts["nocheckcertificate"] = True
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{end}:{query}", download=False)
+    except DownloadError as e:
+        return {"ok": False, "error": humanize_error(str(e))}
+
+    results = []
+    for e in info.get("entries") or []:
+        vid = (e or {}).get("id")
+        if not vid or not _ID_RE.match(vid):
+            continue
+        live = e.get("live_status") in ("is_live", "is_upcoming")
+        results.append({
+            "id": vid,
+            "url": f"https://www.youtube.com/watch?v={vid}",
+            "title": e.get("title") or vid,
+            "channel": e.get("channel") or e.get("uploader") or "",
+            "duration": e.get("duration"),
+            "view_count": e.get("view_count"),
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            "live": live,
+        })
+    return {"ok": True, "query": query, "page": page, "results": results,
+            "has_more": len(results) >= SEARCH_PAGE_SIZE}
