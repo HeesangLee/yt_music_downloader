@@ -444,8 +444,8 @@ $("btn-player-close").addEventListener("click", () => {
 });
 $("player-link").addEventListener("click", () => { if (player.ready) player.yt.pauseVideo(); });
 
-// ---------- 공유하기 (최신 버전 ZIP 다운로드 링크 복사)
-const SHARE_URL = "https://github.com/HeesangLee/yt_music_downloader/archive/refs/heads/main.zip";
+// ---------- 공유하기 (GitHub 저장소 주소 복사)
+const SHARE_URL = "https://github.com/HeesangLee/yt_music_downloader";
 let shareTimer = null;
 
 async function copyText(text) {

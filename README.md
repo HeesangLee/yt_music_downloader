@@ -5,6 +5,14 @@
 
 > 본인 콘텐츠 또는 다운로드가 허용된 콘텐츠(예: 크리에이티브 커먼즈)에만 사용하세요.
 
+## 빠른 시작
+### ⬇️ [최신 버전 다운로드 (ZIP)](https://github.com/HeesangLee/yt_music_downloader/archive/refs/heads/main.zip)
+1. [Python](https://www.python.org/downloads/) 3.10 이상을 설치합니다. Windows는 설치 화면에서 **"Add python.exe to PATH"** 를 꼭 체크하세요.
+2. 받은 ZIP의 **압축을 풉니다**. (압축 파일 안에서 바로 실행하면 동작하지 않습니다)
+3. Mac은 `run.command`, Windows는 `run.bat`을 더블클릭합니다. 처음에는 준비에 몇 분 걸리고, 끝나면 브라우저가 열립니다.
+
+실행이 막히면 아래 [Mac](#mac에서-실행) / [Windows](#windows에서-실행) 설명을 보세요. 이후 새 버전은 앱 안에서 업데이트할 수 있습니다.
+
 ## 필요한 것
 - Python 3.10 이상
 - ffmpeg (없으면 첫 실행 때 자동 설치를 시도합니다)
@@ -13,15 +21,13 @@
   (수동 설치: Mac `brew install deno`, Windows `winget install DenoLand.Deno`)
 
 ## Mac에서 실행
-1. 처음 한 번만 터미널에서 실행 권한을 줍니다.
-   ```bash
-   chmod +x run.command
-   ```
-2. Finder에서 `run.command`를 더블클릭합니다.
+1. Finder에서 `run.command`를 더블클릭합니다.
    - 처음에는 `.venv` 생성과 패키지 설치로 1~2분 걸립니다.
    - ffmpeg·deno가 없으면 Homebrew로 설치합니다. Homebrew가 없으면 설치하지 않고 안내만 합니다.
-   - "확인되지 않은 개발자" 경고가 나오면: 우클릭 → 열기.
-3. 크롬이 자동으로 열립니다. 닫으려면 터미널 창에서 `Ctrl+C`.
+   - "확인되지 않은 개발자" 등의 경고로 막히면: 경고를 닫고 **시스템 설정 → 개인정보 보호 및 보안**에서 아래쪽의 **그래도 열기**를 누릅니다.
+     (macOS 14 이하는 파일을 우클릭 → 열기로도 됩니다)
+   - 실행 권한이 없다고 나오면 터미널에서 이 폴더로 이동해 `chmod +x run.command`를 한 번 실행합니다.
+2. 크롬이 자동으로 열립니다. 닫으려면 터미널 창에서 `Ctrl+C`.
 
 ## Windows에서 실행
 1. Python 설치 시 **"Add python.exe to PATH"** 를 체크합니다.
@@ -53,7 +59,7 @@
 - 실패가 늘면 상단의 **yt-dlp 업데이트**를 누르고 프로그램을 재시작하세요. 유튜브가 자주 바뀌어서 대부분 이걸로 해결됩니다.
 
 ## 공유하기
-화면 위 **공유하기**를 누르면 최신 버전 ZIP의 다운로드 링크가 복사됩니다. 받은 사람은 압축을 풀고 `run.command`(Mac)나 `run.bat`(Windows)을 실행하면 됩니다.
+화면 위 **공유하기**를 누르면 이 GitHub 저장소 주소가 복사됩니다. 받은 사람은 맨 위 **빠른 시작**을 보고 내려받아 실행하면 됩니다.
 
 ## 앱 업데이트
 - 실행할 때와 실행 중 1시간마다 GitHub에 새 버전이 있는지 확인합니다. 있으면 화면 위에 알림이 뜨고, **지금 업데이트**를 눌러야 설치됩니다.
