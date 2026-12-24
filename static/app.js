@@ -280,15 +280,17 @@ function updateSearchButtons() {
   $("search-all").checked = boxes.length > 0 && boxes.every((b) => b.checked);
 }
 
+const player = { id: "", yt: null, ready: false }; // 재생 중인 영상
+
 function renderSearch() {
   const checked = new Set(selectedUrls());
   const items = visibleItems();
   $("search-results").innerHTML = items.map((r) => {
     const added = search.added.has(r.url);
     const meta = [r.channel, fmtViews(r.view_count)].filter(Boolean).map(escapeHtml).join(" · ");
-    return `<li class="${r.live ? "disabled" : ""} ${added ? "added" : ""}" data-url="${escapeHtml(r.url)}">
+    return `<li class="${r.live ? "disabled" : ""} ${added ? "added" : ""} ${r.id === player.id ? "playing" : ""}" data-id="${escapeHtml(r.id)}" data-url="${escapeHtml(r.url)}">
       <input type="checkbox" value="${escapeHtml(r.url)}" ${r.live ? "disabled" : ""} ${checked.has(r.url) ? "checked" : ""}>
-      <img src="${escapeHtml(r.thumbnail)}" alt="" loading="lazy">
+      <button type="button" class="play" title="미리보기 재생" aria-label="${escapeHtml(r.title)} 재생"><img src="${escapeHtml(r.thumbnail)}" alt="" loading="lazy"><i>▶</i></button>
       <div class="info"><div class="t" title="${escapeHtml(r.title)}">${escapeHtml(r.title)}</div>
         <div class="meta">${meta}${r.live ? " · 라이브(받을 수 없음)" : ""}<span class="tag">✓ 대기열에 추가됨</span></div></div>
       <span class="dur">${fmtDuration(r.duration)}</span></li>`;
@@ -334,6 +336,10 @@ $("btn-more").addEventListener("click", () => runSearch(search.q, search.page + 
 
 $("search-results").addEventListener("click", (e) => {
   const li = e.target.closest("li");
+  if (li && e.target.closest(".play")) { // 재생은 선택(체크)을 바꾸지 않는다
+    playItem(search.items.find((r) => r.id === li.dataset.id));
+    return;
+  }
   if (!li || li.classList.contains("disabled")) return;
   if (e.target.tagName !== "INPUT") {
     const box = li.querySelector("input");
@@ -365,6 +371,78 @@ $("btn-search-dl").addEventListener("click", async () => {
   renderSearch();
   pollDelay = 300;
 });
+
+// ---------- 미리보기 재생 (유튜브 공식 플레이어)
+const PLAYER_ERRORS = {
+  2: "재생할 수 없는 영상입니다.",
+  5: "플레이어에서 재생하지 못했습니다.",
+  100: "삭제됐거나 비공개인 영상입니다.",
+  101: "앱 안에서 재생할 수 없는 영상입니다(외부 재생이 막혔거나 삭제된 영상).",
+  150: "앱 안에서 재생할 수 없는 영상입니다(외부 재생이 막혔거나 삭제된 영상).",
+};
+let ytApi = null; // 처음 재생할 때만 유튜브 스크립트를 불러온다
+
+function loadYtApi() {
+  if (!ytApi) {
+    ytApi = new Promise((resolve, reject) => {
+      window.onYouTubeIframeAPIReady = resolve;
+      const s = document.createElement("script");
+      s.src = "https://www.youtube.com/iframe_api";
+      s.onerror = () => { ytApi = null; s.remove(); reject(new Error("load")); };
+      document.head.appendChild(s);
+    });
+  }
+  return ytApi;
+}
+
+function showPlayerMsg(text) {
+  $("player-msg").textContent = text;
+  $("player-msg").hidden = !text;
+}
+
+function markPlaying() {
+  $("search-results").querySelectorAll("li").forEach((li) => li.classList.toggle("playing", li.dataset.id === player.id));
+}
+
+async function playItem(item) {
+  if (!item) return;
+  player.id = item.id;
+  $("player").hidden = false;
+  document.body.classList.add("has-player");
+  $("player-title").textContent = item.title;
+  $("player-title").title = item.title;
+  $("player-link").href = item.url;
+  showPlayerMsg("");
+  markPlaying();
+  try {
+    await loadYtApi();
+  } catch (_) {
+    showPlayerMsg("유튜브 플레이어를 불러오지 못했습니다. 인터넷 연결을 확인하세요.");
+    return;
+  }
+  if (!player.id) return; // 불러오는 사이에 닫음
+  if (player.ready) { player.yt.loadVideoById(player.id); return; }
+  if (player.yt) return; // 준비되면 onReady에서 마지막에 고른 영상을 재생
+  player.yt = new YT.Player("player-frame", {
+    width: "100%", height: "100%",
+    playerVars: { playsinline: 1, rel: 0, origin: location.origin },
+    events: {
+      onReady: () => { player.ready = true; if (player.id) player.yt.loadVideoById(player.id); },
+      onError: (e) => {
+        if (player.id) showPlayerMsg(`${PLAYER_ERRORS[e.data] || `재생하지 못했습니다(오류 ${e.data}).`} "유튜브에서 열기"를 눌러 보세요.`);
+      },
+    },
+  });
+}
+
+$("btn-player-close").addEventListener("click", () => {
+  player.id = "";
+  if (player.ready) player.yt.stopVideo();
+  $("player").hidden = true;
+  document.body.classList.remove("has-player");
+  markPlaying();
+});
+$("player-link").addEventListener("click", () => { if (player.ready) player.yt.pauseVideo(); });
 
 // ---------- 앱 업데이트
 let laterVersion = "";  // "나중에"를 누른 버전 (더 새로운 버전이 나오면 다시 알림)

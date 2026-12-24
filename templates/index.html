@@ -129,6 +129,16 @@
       <span id="app-check-msg" class="hint"></span>
     </footer>
   </main>
+
+  <aside id="player" class="player" aria-label="미리보기" hidden>
+    <div class="player-head">
+      <span id="player-title" class="player-title"></span>
+      <a id="player-link" target="_blank" rel="noopener">유튜브에서 열기</a>
+      <button id="btn-player-close" class="ghost small">닫기</button>
+    </div>
+    <div class="player-view"><div id="player-frame"></div></div>
+    <p id="player-msg" class="hint err" hidden></p>
+  </aside>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>
