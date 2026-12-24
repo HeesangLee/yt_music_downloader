@@ -444,6 +444,37 @@ $("btn-player-close").addEventListener("click", () => {
 });
 $("player-link").addEventListener("click", () => { if (player.ready) player.yt.pauseVideo(); });
 
+// ---------- 공유하기 (최신 버전 ZIP 다운로드 링크 복사)
+const SHARE_URL = "https://github.com/HeesangLee/yt_music_downloader/archive/refs/heads/main.zip";
+let shareTimer = null;
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) { // 클립보드 권한이 막힌 브라우저용
+    const t = document.createElement("textarea");
+    t.value = text;
+    t.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(t);
+    t.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { /* 아래에서 직접 복사하도록 안내 */ }
+    t.remove();
+    return ok;
+  }
+}
+
+$("btn-share").addEventListener("click", async () => {
+  if (!(await copyText(SHARE_URL))) {
+    prompt("자동으로 복사하지 못했습니다. 아래 링크를 직접 복사하세요.", SHARE_URL);
+    return;
+  }
+  $("btn-share").textContent = "링크 복사됨 ✓";
+  clearTimeout(shareTimer);
+  shareTimer = setTimeout(() => { $("btn-share").textContent = "공유하기"; }, 2000);
+});
+
 // ---------- 앱 업데이트
 let laterVersion = "";  // "나중에"를 누른 버전 (더 새로운 버전이 나오면 다시 알림)
 let installing = false;
