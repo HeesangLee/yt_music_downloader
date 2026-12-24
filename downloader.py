@@ -23,6 +23,8 @@ DEFAULT_CONFIG = {
     "out_dir": str(Path.home() / "Downloads" / "yt_mp3"),
     "playlist": False,
     "ffmpeg_path": "",
+    # true면 시작할 때 묻지 않고 앱을 최신 버전으로 업데이트
+    "auto_update": False,
     # 회사망 SSL 검사로 인증서 오류가 계속될 때만 true (보안상 최후의 수단)
     "no_check_certificate": False,
 }

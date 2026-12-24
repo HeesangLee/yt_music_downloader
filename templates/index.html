@@ -18,6 +18,17 @@
   </header>
 
   <main>
+    <section id="app-update" class="notice" hidden>
+      <div class="row between wrap">
+        <span><strong id="app-update-title"></strong> <a id="app-update-notes" target="_blank" rel="noopener">변경 내용</a></span>
+        <span class="row">
+          <button id="btn-app-update" class="primary small-primary">지금 업데이트</button>
+          <button id="btn-app-later" class="ghost">나중에</button>
+        </span>
+      </div>
+      <p id="app-update-msg" class="hint"></p>
+    </section>
+
     <section id="ffmpeg-banner" class="banner" hidden>
       <strong>ffmpeg를 찾지 못했습니다.</strong> MP3 변환에 꼭 필요합니다.
       <p id="ffmpeg-hint" class="hint"></p>
@@ -91,6 +102,13 @@
         <tbody id="jobs"><tr class="empty"><td colspan="4">아직 작업이 없습니다.</td></tr></tbody>
       </table>
     </section>
+
+    <footer class="card app-footer">
+      <span id="app-version">버전 확인 중…</span>
+      <button id="btn-app-check" class="ghost small">업데이트 확인</button>
+      <label class="check"><input id="auto-update" type="checkbox"> 시작할 때 자동으로 업데이트</label>
+      <span id="app-check-msg" class="hint"></span>
+    </footer>
   </main>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>

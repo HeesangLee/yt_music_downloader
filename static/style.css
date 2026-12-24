@@ -109,3 +109,10 @@ button.small-primary { padding: 7px 16px; }
   .jobs th:nth-child(3), .jobs td:nth-child(3) { display: none; }
   .w-status { width: 76px; }
 }
+
+/* ---------- 앱 업데이트 */
+.row.wrap { flex-wrap: wrap; }
+.notice a { color: inherit; }
+.app-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--muted); }
+.app-footer .check { display: flex; align-items: center; gap: 6px; }
+.app-footer .hint { margin: 0; }

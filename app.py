@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import os
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -15,6 +19,7 @@ import setup_check
 BASE_DIR = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
 PORTS = range(5000, 5011)
+EXIT_RESTART = 42  # 업데이트를 설치했으니 새 코드로 다시 실행해 달라는 종료 코드
 
 
 def parse_args():
@@ -49,9 +54,49 @@ def pick_port(preferred: int | None) -> int | None:
     return next((p for p in candidates if port_is_free(p)), None)
 
 
+def supervise() -> int:
+    """실제 앱을 자식 프로세스로 실행하고, 업데이트 후(EXIT_RESTART)에는 새 코드로 다시 실행한다."""
+    with tempfile.TemporaryDirectory(prefix="ytmd_") as tmp:
+        restart_file = Path(tmp) / "restart.json"
+        extra: dict[str, str] = {}
+        while True:
+            env = {**os.environ, "YTMD_CHILD": "1", "YTMD_RESTART_FILE": str(restart_file), **extra}
+            child = subprocess.Popen([sys.executable, str(BASE_DIR / "app.py"), *sys.argv[1:]], env=env)
+            signal.signal(signal.SIGTERM, lambda *_: child.terminate())
+            while True:
+                try:
+                    code = child.wait()
+                    break
+                except KeyboardInterrupt:  # Ctrl+C는 자식에게도 전달되므로 끝나기를 기다린다
+                    continue
+            if code != EXIT_RESTART:
+                return code if code >= 0 else 0
+            try:
+                info = json.loads(restart_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            extra = {"YTMD_JUST_UPDATED": "1"}
+            if info.get("port"):  # 열려 있는 브라우저 탭이 그대로 이어지도록 같은 포트 사용
+                extra["YTMD_PORT"] = str(info["port"])
+            print("[업데이트] 새 버전에 필요한 패키지 확인 중...", flush=True)
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check",
+                                "-r", str(BASE_DIR / "requirements.txt")])
+            if r.returncode != 0:
+                print("[경고] 패키지 설치 중 오류. 계속 진행합니다.", flush=True)
+
+
+def request_restart(port: int | None = None) -> None:
+    path = os.environ.get("YTMD_RESTART_FILE")
+    if path:
+        Path(path).write_text(json.dumps({"port": port}), encoding="utf-8")
+
+
 def main() -> int:
     pu.setup_console_encoding()
     args = parse_args()
+    if os.environ.get("YTMD_CHILD") != "1":
+        return supervise()
+    just_updated = os.environ.get("YTMD_JUST_UPDATED") == "1"
     print("=== 유튜브 음원 다운로더 ===", flush=True)
 
     missing = setup_check.ensure_packages(auto_install=True)
@@ -70,7 +115,24 @@ def main() -> int:
     import yt_dlp.version
     import downloader as dl
 
+    import updater
+
     config = dl.load_config()
+    checker = updater.UpdateChecker()
+    print(f"[버전] {checker.current}" + (" (업데이트됨)" if just_updated else ""), flush=True)
+    if config["auto_update"] and not just_updated:
+        print("[업데이트] 새 버전 확인 중...", flush=True)
+        if checker.check():
+            try:
+                new = updater.apply_update()
+                print(f"[업데이트] {checker.current} → {new} 완료. 다시 시작합니다.", flush=True)
+                request_restart()
+                return EXIT_RESTART
+            except updater.UpdateError as e:
+                print(f"[업데이트] {e} 현재 버전으로 계속합니다.", flush=True)
+    else:
+        checker.check_in_background()
+
     state = {"ffmpeg": None, "ffmpeg_msg": "", "deno": None}
     state["ffmpeg"], state["ffmpeg_msg"] = setup_check.ensure_ffmpeg(
         config.get("ffmpeg_path"), auto_install=not args.no_install)
@@ -80,7 +142,8 @@ def main() -> int:
     manager = dl.DownloadManager(get_ffmpeg=lambda: state["ffmpeg"], get_config=lambda: config,
                                  get_deno=lambda: state["deno"])
 
-    port = pick_port(args.port)
+    same_port = os.environ.get("YTMD_PORT")  # GUI에서 업데이트해 재시작한 경우
+    port = int(same_port) if same_port else pick_port(args.port)
     if port is None:
         print("[오류] 사용 가능한 포트가 없습니다 (5000~5010).", flush=True)
         return 1
@@ -141,6 +204,8 @@ def main() -> int:
             config["out_dir"] = str(Path(str(data["out_dir"]).strip()).expanduser())
         if "playlist" in data:
             config["playlist"] = bool(data["playlist"])
+        if "auto_update" in data:
+            config["auto_update"] = data["auto_update"] is True
         if "ffmpeg_path" in data:
             new_path = str(data["ffmpeg_path"] or "").strip()
             ff = setup_check.find_ffmpeg(new_path)
@@ -153,6 +218,41 @@ def main() -> int:
                 state["ffmpeg_msg"] = ""
         dl.save_config(config)
         return jsonify(ok=True, config=config, env=env_info())
+
+    # 업데이트 설치와 다운로드 추가가 동시에 일어나지 않게 한다
+    update_lock = threading.Lock()
+    updating = {"on": False}
+
+    @app.get("/api/app-update")
+    def api_app_update():
+        return jsonify(checker.info())
+
+    @app.post("/api/app-update/check")
+    def api_app_update_check():
+        checker.check()
+        return jsonify(checker.info())
+
+    @app.post("/api/app-update/apply")
+    def api_app_update_apply():
+        with update_lock:
+            if updating["on"]:
+                return jsonify(ok=False, error="이미 업데이트 중입니다."), 409
+            if manager.snapshot()["busy"]:
+                return jsonify(ok=False, error="다운로드가 진행 중입니다. 끝난 뒤에 업데이트하세요."), 409
+            updating["on"] = True
+        try:
+            new = updater.apply_update()
+        except updater.UpdateError as e:
+            updating["on"] = False
+            return jsonify(ok=False, error=str(e)), 500
+        except Exception as e:
+            updating["on"] = False
+            print(f"[오류] 업데이트: {e!r}", flush=True)
+            return jsonify(ok=False, error=f"업데이트에 실패했습니다: {e}"), 500
+        print(f"[업데이트] {checker.current} → {new} 완료. 다시 시작합니다.", flush=True)
+        request_restart(port)
+        threading.Timer(0.7, os._exit, args=(EXIT_RESTART,)).start()  # 응답을 보낸 뒤 종료
+        return jsonify(ok=True, version=new)
 
     @app.post("/api/download")
     def api_download():
@@ -169,7 +269,10 @@ def main() -> int:
         # 마지막 사용 옵션을 설정으로 저장
         config.update(quality=quality, out_dir=str(Path(out_dir).expanduser()), playlist=playlist)
         dl.save_config(config)
-        jobs = manager.submit(valid, quality, config["out_dir"], playlist)
+        with update_lock:
+            if updating["on"]:
+                return jsonify(ok=False, error="앱을 업데이트하는 중입니다. 잠시 후 다시 시도하세요."), 409
+            jobs = manager.submit(valid, quality, config["out_dir"], playlist)
         return jsonify(ok=True, added=len(jobs), invalid=invalid)
 
     @app.post("/api/search")
@@ -206,7 +309,8 @@ def main() -> int:
     def api_retry():
         data = request.get_json(silent=True) or {}
         try:
-            ok = manager.retry(int(data.get("id")))
+            with update_lock:
+                ok = not updating["on"] and manager.retry(int(data.get("id")))
         except (TypeError, ValueError):
             ok = False
         return jsonify(ok=ok), (200 if ok else 400)
@@ -247,7 +351,7 @@ def main() -> int:
 
     url = f"http://{HOST}:{port}/"
     print(f"[서버] {url} 에서 실행 중 (종료: Ctrl+C)", flush=True)
-    if not args.no_browser:
+    if not args.no_browser and not same_port:
         threading.Timer(1.0, pu.open_in_browser, args=(url,)).start()
     app.run(host=HOST, port=port, debug=False, threaded=True, use_reloader=False)
     return 0

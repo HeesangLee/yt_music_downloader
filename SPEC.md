@@ -73,6 +73,11 @@ yt_music_downloader/
 - 체크한 항목을 "선택 항목 다운로드"로 기존 대기열에 추가 (현재 음질·저장 폴더 사용, 재생목록 아님)
 - 라이브/예정 방송은 선택 불가, "10분 넘는 영상 숨기기" 필터, 추가한 항목엔 "대기열에 추가됨" 표시
 
+### 3.7 앱 자동 업데이트 (추가, 2026-12-24)
+- 실행 시 GitHub `main`의 `VERSION`과 비교. 기본은 GUI에서 사용자 확인 후 설치, `auto_update` 옵션을 켜면 시작할 때 바로 설치
+- git 폴더는 fast-forward만(수정된 파일이 있으면 중단), ZIP 폴더는 검증 후 파일 교체(실패 시 되돌림)
+- 설치 후 requirements 재설치 → 같은 포트로 재시작 → 페이지 새로고침
+
 ## 4. 의존성 자동 설치 (setup_check.py)
 실행 순서 (app.py 시작 시):
 1. Python 패키지(flask, yt-dlp) 확인 → 없으면 `sys.executable -m pip install` 로 설치
@@ -112,6 +117,7 @@ yt_music_downloader/
   - `POST /api/update-ytdlp`
   - `POST /api/config` — 설정 저장
   - `POST /api/search` — {q, page} 제목 검색 (3.6, 추가)
+  - `GET /api/app-update`, `POST /api/app-update/check`, `POST /api/app-update/apply` — 앱 업데이트 (3.7, 추가)
   - `POST /api/choose-folder` — OS 폴더 선택 창을 띄우고 고른 경로 반환 (추가)
 - 서버 시작 1초 후 크롬으로 페이지 자동 열기
 

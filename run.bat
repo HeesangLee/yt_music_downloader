@@ -19,6 +19,9 @@ echo [setup] Installing/checking packages...
 ".venv\Scripts\python.exe" -m pip install -q --disable-pip-version-check -r requirements.txt
 if errorlevel 1 echo [warn] Package install failed. Continuing anyway.
 
-".venv\Scripts\python.exe" app.py %*
-if errorlevel 1 pause
-endlocal
+rem Parsed as one block: the app may replace this file while it runs.
+(
+  ".venv\Scripts\python.exe" app.py %*
+  if errorlevel 1 pause
+  exit /b
+)

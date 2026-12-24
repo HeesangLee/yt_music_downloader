@@ -73,6 +73,7 @@ async function loadConfig() {
   $("quality").value = cfg.quality || "192";
   $("out-dir").value = cfg.out_dir || "";
   $("playlist").checked = !!cfg.playlist;
+  $("auto-update").checked = !!cfg.auto_update;
   $("ffmpeg-path").value = cfg.ffmpeg_path || "";
 }
 
@@ -329,6 +330,83 @@ $("btn-search-dl").addEventListener("click", async () => {
   pollDelay = 300;
 });
 
+// ---------- 앱 업데이트
+let updateLater = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function renderAppUpdate(info) {
+  $("app-version").textContent = `앱 버전 ${info.current}`;
+  $("app-update").hidden = !info.available || updateLater;
+  if (info.available) {
+    $("app-update-title").textContent = `새 버전 ${info.latest}이(가) 있습니다 (현재 ${info.current}).`;
+    $("app-update-notes").href = info.changelog_url;
+  }
+}
+
+async function loadAppUpdate() {
+  for (let i = 0; i < 15; i++) {
+    try {
+      const info = await api("/api/app-update");
+      renderAppUpdate(info);
+      if (!info.checking) return;
+    } catch (_) { /* 다음 시도 */ }
+    await sleep(1000);
+  }
+}
+
+// 재시작이 끝나 새 버전이 응답할 때까지 기다렸다가 새로고침
+async function waitForVersion(version) {
+  for (let i = 0; i < 180; i++) {
+    await sleep(1000);
+    try {
+      if ((await api("/api/app-update")).current === version) { location.reload(); return; }
+    } catch (_) { /* 재시작 중 */ }
+  }
+  $("app-update-msg").textContent = "재시작이 확인되지 않습니다. 터미널 창을 확인하고 프로그램을 다시 실행하세요.";
+  $("app-update-msg").className = "hint err";
+}
+
+$("btn-app-update").addEventListener("click", async () => {
+  const buttons = [$("btn-app-update"), $("btn-app-later")];
+  const msg = $("app-update-msg");
+  buttons.forEach((b) => { b.disabled = true; });
+  msg.className = "hint";
+  msg.textContent = "업데이트를 받는 중…";
+  let res;
+  try { res = await api("/api/app-update/apply", {}); } catch (_) { res = { ok: false, error: "서버에 연결하지 못했습니다." }; }
+  if (!res.ok) {
+    buttons.forEach((b) => { b.disabled = false; });
+    msg.className = "hint err";
+    msg.textContent = res.error || "업데이트 실패";
+    return;
+  }
+  msg.textContent = `${res.version} 설치 완료. 다시 시작하는 중… (자동으로 새로고침됩니다)`;
+  waitForVersion(res.version);
+});
+
+$("btn-app-later").addEventListener("click", () => { updateLater = true; $("app-update").hidden = true; });
+
+$("btn-app-check").addEventListener("click", async () => {
+  const btn = $("btn-app-check"), msg = $("app-check-msg");
+  btn.disabled = true;
+  msg.className = "hint";
+  msg.textContent = "확인 중…";
+  try {
+    const info = await api("/api/app-update/check", {});
+    updateLater = false;
+    renderAppUpdate(info);
+    msg.textContent = info.error || (info.available ? "새 버전이 있습니다." : "최신 버전입니다.");
+    if (info.error) msg.className = "hint err";
+  } catch (_) {
+    msg.className = "hint err";
+    msg.textContent = "서버에 연결하지 못했습니다.";
+  }
+  btn.disabled = false;
+});
+
+$("auto-update").addEventListener("change", () => api("/api/config", { auto_update: $("auto-update").checked }));
+
 loadEnv();
 loadConfig();
+loadAppUpdate();
 poll();
