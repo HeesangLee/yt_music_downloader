@@ -58,7 +58,9 @@ yt_music_downloader/
 
 ### 3.4 진행 표시 (GUI)
 - 곡별 행: 제목(가져오기 전엔 URL), 상태, 진행률 바, 속도
-- 상태값: 대기 / 다운로드 중 / 변환 중 / 완료 / 실패 / 건너뜀
+- 상태값: 대기 / 다운로드 중 / 변환 중 / 합치는 중 / 완료 / 실패 / 건너뜀 / 취소됨
+- 취소(추가): 항목별 "취소"와 "전체 취소". 대기 중이면 즉시, 받는 중이면 멈춘 뒤 다음 항목으로 진행. 변환 중이면 현재 단계가 끝난 뒤 멈춤
+- 받는 중인 파일은 저장 폴더 안 임시 폴더(`.ytmd-…`)에 두고 완성본만 옮김. 취소·실패 시 임시 폴더만 삭제
 - 실패 시 사유를 사람이 읽을 수 있는 한국어로 표시 (예: 비공개 영상, 연령 제한, 네트워크 오류, ffmpeg 없음)
 - 전체 완료 후 "폴더 열기" 버튼
 
@@ -126,6 +128,7 @@ yt_music_downloader/
   - `POST /api/download` — {urls, format, quality, video_quality, out_dir, playlist}
   - `GET /api/status` — 작업 목록과 진행 상태
   - `GET /api/env` — yt-dlp 버전, ffmpeg 경로/감지 여부
+  - `POST /api/cancel` — {id} 또는 {all: true} 다운로드 취소 (추가)
   - `POST /api/open-folder`
   - `POST /api/update-ytdlp`
   - `POST /api/config` — 설정 저장

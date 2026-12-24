@@ -2,7 +2,8 @@
 
 const $ = (id) => document.getElementById(id);
 const STATUS_CLASS = { "대기": "s-wait", "다운로드 중": "s-active", "변환 중": "s-active", "합치는 중": "s-active",
-  "완료": "s-done", "실패": "s-fail", "건너뜀": "s-skip" };
+  "완료": "s-done", "실패": "s-fail", "건너뜀": "s-skip", "취소됨": "s-skip" };
+const ACTIVE = new Set(["대기", "다운로드 중", "변환 중", "합치는 중"]);
 
 async function api(path, body) {
   const opts = body === undefined ? {} : {
@@ -107,26 +108,57 @@ function escapeHtml(s) {
 }
 
 let lastJobsKey = "";
+let jobsPressed = false; // 버튼을 누르고 있는 동안 다시 그리면 클릭이 사라진다
+$("jobs").addEventListener("pointerdown", () => { jobsPressed = true; });
+for (const ev of ["pointerup", "pointercancel"]) {
+  window.addEventListener(ev, () => setTimeout(() => { jobsPressed = false; }, 0));
+}
+
+function jobButton(j) {
+  const name = escapeHtml(j.title);
+  if (j.cancelling) return '<button class="ghost small job-btn" disabled>취소 중…</button>';
+  if (ACTIVE.has(j.status)) {
+    return `<button class="ghost small job-btn" data-act="cancel" data-id="${j.id}" aria-label="취소: ${name}">취소</button>`;
+  }
+  if (j.status === "실패" || j.status === "취소됨") {
+    return `<button class="ghost small job-btn" data-act="retry" data-id="${j.id}" aria-label="다시 시도: ${name}">다시 시도</button>`;
+  }
+  return "";
+}
+
 function renderJobs(state) {
+  if (jobsPressed) return;
   const key = JSON.stringify(state);
   if (key === lastJobsKey) return; // 바뀐 게 없으면 다시 그리지 않음 (버튼 클릭이 끊기지 않게)
   lastJobsKey = key;
   const tbody = $("jobs");
+  const focusedId = tbody.contains(document.activeElement) ? document.activeElement.dataset.id : null;
   if (!state.jobs.length) {
     tbody.innerHTML = '<tr class="empty"><td colspan="4">아직 작업이 없습니다.</td></tr>';
   } else {
     tbody.innerHTML = state.jobs.map((j) => {
       const sub = j.message ? `<small>${escapeHtml(j.message)}</small>` : "";
-      const retry = j.status === "실패" ? `<button class="ghost small retry" data-id="${j.id}">다시 시도</button>` : "";
       return `<tr class="${STATUS_CLASS[j.status] || ""}">
         <td class="title" title="${escapeHtml(j.filename || j.url)}">${escapeHtml(j.title)}<small>${escapeHtml(j.label)}</small>${sub}</td>
-        <td><span class="st">${escapeHtml(j.status)}</span>${retry}</td>
+        <td><span class="st">${escapeHtml(j.status)}</span>${jobButton(j)}</td>
         <td><div class="bar"><i style="width:${Math.max(0, Math.min(100, j.progress)).toFixed(1)}%"></i></div></td>
         <td class="speed">${escapeHtml(j.speed)}</td></tr>`;
     }).join("");
+    if (focusedId) tbody.querySelector(`button[data-id="${focusedId}"]`)?.focus({ preventScroll: true });
   }
+  $("btn-cancel-all").hidden = !state.jobs.some((j) => ACTIVE.has(j.status) && !j.cancelling);
   const anyDone = state.jobs.some((j) => j.status === "완료" || j.status === "건너뜀");
   $("btn-open").hidden = state.busy || !anyDone;
+}
+
+// 버튼을 누른 결과를 다음 폴링까지 기다리지 않고 바로 보여 준다
+async function refreshJobs() {
+  pollDelay = 200;
+  lastJobsKey = "";
+  try {
+    const state = await api("/api/status");
+    if (state.jobs) renderJobs(state);
+  } catch (_) { /* 다음 폴링에서 처리 */ }
 }
 
 let pollDelay = 1000;
@@ -213,11 +245,16 @@ $("btn-open").addEventListener("click", async () => {
 });
 
 $("jobs").addEventListener("click", async (e) => {
-  const btn = e.target.closest("button.retry");
-  if (!btn) return;
+  const btn = e.target.closest("button[data-act]");
+  if (!btn || e.detail > 1) return; // 더블클릭이 취소 직후 같은 자리에 나타난 "다시 시도"를 누르지 않게
   btn.disabled = true;
-  await api("/api/retry", { id: Number(btn.dataset.id) });
-  pollDelay = 200;
+  await api(btn.dataset.act === "cancel" ? "/api/cancel" : "/api/retry", { id: Number(btn.dataset.id) });
+  refreshJobs();
+});
+
+$("btn-cancel-all").addEventListener("click", async () => {
+  await api("/api/cancel", { all: true });
+  refreshJobs();
 });
 
 $("btn-clear").addEventListener("click", async () => { await api("/api/clear", {}); pollDelay = 100; });

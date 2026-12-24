@@ -331,6 +331,16 @@ def main() -> int:
             ok = False
         return jsonify(ok=ok), (200 if ok else 400)
 
+    @app.post("/api/cancel")
+    def api_cancel():
+        data = request.get_json(silent=True) or {}
+        if data.get("all") is True:
+            return jsonify(ok=True, cancelled=manager.cancel())
+        job_id = data.get("id")
+        if type(job_id) is not int:
+            return jsonify(ok=False, error="취소할 작업이 없습니다."), 400
+        return jsonify(ok=True, cancelled=manager.cancel(job_id))
+
     @app.post("/api/clear")
     def api_clear():
         manager.clear_finished()

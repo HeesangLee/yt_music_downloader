@@ -1,10 +1,13 @@
 """yt-dlp 래퍼: 설정, URL 검증, 작업 큐, 진행 상태."""
 from __future__ import annotations
 
+import gc
 import itertools
 import json
 import queue
 import re
+import shutil
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -12,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
-from yt_dlp.utils import DownloadError
+from yt_dlp.utils import DownloadCancelled, DownloadError
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -150,11 +153,14 @@ STATUS_MERGING = "합치는 중"
 STATUS_DONE = "완료"
 STATUS_FAILED = "실패"
 STATUS_SKIPPED = "건너뜀"
+STATUS_CANCELLED = "취소됨"
 _ACTIVE = {STATUS_WAITING, STATUS_DOWNLOADING, STATUS_CONVERTING, STATUS_MERGING}
 
 _ids = itertools.count(1)
 MAX_ATTEMPTS = 3
 RETRY_DELAY = 3  # 초 (시도할 때마다 늘어남)
+TEMP_PREFIX = ".ytmd-"  # 받는 중인 파일을 두는 작업별 임시 폴더 (저장 폴더 안)
+STALE_TEMP_SECONDS = 24 * 3600
 
 
 def _is_retryable(msg: str) -> bool:
@@ -178,6 +184,7 @@ class Job:
     speed: str = ""
     message: str = ""
     filename: str = ""
+    cancelling: bool = False  # 취소를 눌렀지만 아직 멈추지 않음
 
     def __post_init__(self):
         if not self.label:
@@ -261,6 +268,27 @@ def pick_video_formats(formats: list[dict], quality: str) -> list[dict]:
     return [video, audio]
 
 
+def _remove_temp(path: Path) -> None:
+    """임시 폴더를 지운다. Windows에서 백신 등이 잠깐 붙잡고 있을 수 있어 몇 번 시도."""
+    gc.collect()
+    for _ in range(5):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        time.sleep(0.3)
+    print(f"[경고] 임시 폴더를 지우지 못했습니다: {path}", flush=True)
+
+
+def _sweep_stale_temp(out_dir: Path) -> None:
+    """앱이 강제로 꺼져 남은 임시 폴더 정리. 다른 창에서 쓰는 중일 수 있어 하루 지난 것만."""
+    try:
+        for d in out_dir.glob(TEMP_PREFIX + "*"):
+            if d.is_dir() and not d.is_symlink() and time.time() - d.stat().st_mtime > STALE_TEMP_SECONDS:
+                shutil.rmtree(d, ignore_errors=True)
+    except OSError:
+        pass
+
+
 class DownloadManager:
     def __init__(self, get_ffmpeg, get_config, get_deno=lambda: None):
         self._get_ffmpeg = get_ffmpeg  # () -> Path | None
@@ -292,14 +320,32 @@ class DownloadManager:
         return {"jobs": jobs, "busy": busy, "last_out_dir": last}
 
     def retry(self, job_id: int) -> bool:
-        """실패한 작업을 다시 대기열에 넣는다."""
+        """실패하거나 취소한 작업을 다시 대기열에 넣는다."""
         with self._lock:
             job = next((j for j in self._jobs if j.id == job_id), None)
-            if not job or job.status != STATUS_FAILED:
+            if not job or job.status not in (STATUS_FAILED, STATUS_CANCELLED):
                 return False
             job.status, job.progress, job.speed, job.message = STATUS_WAITING, 0.0, "", ""
+            job.cancelling = False
         self._queue.put(job)
         return True
+
+    def cancel(self, job_id: int | None = None) -> int:
+        """작업 하나(None이면 전부)를 취소하고 취소한 개수를 돌려준다.
+
+        대기 중이면 바로 취소되고, 받는 중이면 표시만 해 두고 작업 스레드가 멈춘다.
+        """
+        count = 0
+        with self._lock:
+            for job in self._jobs:
+                if job.status not in _ACTIVE or job.cancelling or job_id not in (None, job.id):
+                    continue
+                if job.status == STATUS_WAITING:
+                    job.status, job.message = STATUS_CANCELLED, ""
+                else:
+                    job.cancelling = True
+                count += 1
+        return count
 
     def clear_finished(self) -> None:
         with self._lock:
@@ -318,13 +364,31 @@ class DownloadManager:
     def _worker(self) -> None:
         while True:
             job = self._queue.get()
+            with self._lock:  # 대기 중에 취소된 작업은 건너뛴다 (취소 후 재시도하면 큐에 두 번 있을 수도 있음)
+                claimed = job.status == STATUS_WAITING
+                if claimed:
+                    job.status = STATUS_DOWNLOADING
+            if not claimed:
+                self._queue.task_done()
+                continue
+            temp_dirs: list[Path] = []
+            cancelled = False
             try:
-                self._process(job)
+                self._process(job, temp_dirs)
+            except DownloadCancelled:
+                cancelled = True
             except Exception as e:  # 한 곡 실패가 전체를 멈추지 않게
                 print(f"[오류] {job.url}: {e}", flush=True)
                 self._update(job, status=STATUS_FAILED, message=humanize_error(str(e)), speed="")
-            finally:
-                self._queue.task_done()
+            # 예외 처리가 끝난 뒤에 지운다: Windows는 아직 열려 있는 파일을 지울 수 없음
+            for d in temp_dirs:
+                _remove_temp(d)
+            with self._lock:
+                # 취소하는 사이에 오류로 끝났어도 사용자가 원한 결과는 취소
+                if cancelled or (job.cancelling and job.status == STATUS_FAILED):
+                    job.status, job.progress, job.speed, job.message = STATUS_CANCELLED, 0.0, "", ""
+                job.cancelling = False
+            self._queue.task_done()
 
     def _base_opts(self, job: Job) -> dict:
         cfg = self._get_config()
@@ -360,7 +424,12 @@ class DownloadManager:
             opts["nocheckcertificate"] = True
         return opts
 
-    def _process(self, job: Job) -> None:
+    @staticmethod
+    def _check_cancel(job: Job) -> None:
+        if job.cancelling:
+            raise DownloadCancelled("사용자가 취소함")
+
+    def _process(self, job: Job, temp_dirs: list[Path]) -> None:
         ffmpeg = self._get_ffmpeg()
         if not ffmpeg:
             self._update(job, status=STATUS_FAILED, message="ffmpeg가 없어 받을 수 없습니다. 상단 경고를 확인하세요.")
@@ -372,6 +441,7 @@ class DownloadManager:
             self._update(job, status=STATUS_FAILED, message=humanize_error(str(e)) + f" ({out_dir})")
             return
         job.out_dir = str(out_dir)
+        _sweep_stale_temp(out_dir)
 
         self._update(job, status=STATUS_DOWNLOADING, message="정보 가져오는 중…")
         opts = self._base_opts(job)
@@ -382,12 +452,14 @@ class DownloadManager:
         # yt-dlp는 403을 자체 재시도하지 않는다.
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
+                self._check_cancel(job)
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(job.url, download=False)
+                    self._check_cancel(job)
                     if info.get("_type") == "playlist":
                         self._expand_playlist(job, info)
                         return
-                    self._download_one(job, info, opts)
+                    self._download_one(job, info, opts, temp_dirs)
                 return
             except DownloadError as e:
                 msg = str(e)
@@ -395,7 +467,10 @@ class DownloadManager:
                     print(f"[재시도] {job.url}: 403 → {attempt + 1}/{MAX_ATTEMPTS}번째 시도", flush=True)
                     self._update(job, status=STATUS_DOWNLOADING, progress=0.0, speed="",
                                  message=f"유튜브가 거부(403) — 새 주소로 다시 시도 중 ({attempt + 1}/{MAX_ATTEMPTS})…")
-                    time.sleep(RETRY_DELAY * attempt)
+                    until = time.monotonic() + RETRY_DELAY * attempt
+                    while time.monotonic() < until:
+                        self._check_cancel(job)
+                        time.sleep(0.2)
                     continue
                 self._update(job, status=STATUS_FAILED, message=humanize_error(msg), speed="")
                 return
@@ -413,6 +488,7 @@ class DownloadManager:
                                 fmt=job.fmt, video_quality=job.video_quality,
                                 title=e.get("title") or ""))
         with self._lock:
+            self._check_cancel(job)
             idx = self._jobs.index(job) + 1
             self._jobs[idx:idx] = children
             job.title = f"[재생목록] {info.get('title') or job.url}"
@@ -422,7 +498,7 @@ class DownloadManager:
         for c in children:
             self._queue.put(c)
 
-    def _download_one(self, job: Job, info: dict, opts: dict) -> None:
+    def _download_one(self, job: Job, info: dict, opts: dict, temp_dirs: list[Path]) -> None:
         title = info.get("title") or job.url
         opts = {**opts, "extract_flat": False}
         weights: dict[str, float] = {}  # 영상+소리를 따로 받을 때 진행률 막대에서 차지하는 비율
@@ -441,6 +517,11 @@ class DownloadManager:
                 video_share = sizes[0] / sum(sizes) if all(sizes) else 0.9
                 weights = {picked[0]["format_id"]: video_share, picked[1]["format_id"]: 1 - video_share}
         finished: set[str] = set()
+        # 받는 중인 파일은 전부 작업별 임시 폴더에 두고 완성본만 저장 폴더로 옮긴다.
+        # 취소·실패하면 임시 폴더만 지우면 되므로 사용자의 다른 파일을 건드릴 일이 없다.
+        if not temp_dirs:
+            temp_dirs.append(Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=job.out_dir)))
+        opts["paths"] = {**opts["paths"], "temp": str(temp_dirs[0])}
 
         with yt_dlp.YoutubeDL(opts) as ydl:
             target = Path(ydl.prepare_filename(info)).with_suffix(f".{job.fmt}")
@@ -450,6 +531,7 @@ class DownloadManager:
                 return
 
             def on_progress(d):
+                self._check_cancel(job)
                 part = (d.get("info_dict") or {}).get("format_id")
                 before = sum(weights[p] for p in finished if p != part) * 100
                 if d.get("status") == "downloading":
@@ -464,6 +546,8 @@ class DownloadManager:
                     self._update(job, progress=min(before + 100 * weights.get(part, 1), 100.0), speed="")
 
             def on_pp(d):
+                if d.get("status") == "started":  # 변환 단계 사이와, 완성본을 옮기기 직전에 확인
+                    self._check_cancel(job)
                 if d.get("status") == "started" and d.get("postprocessor") in (
                         "ExtractAudio", "Merger", "VideoRemuxer", "Metadata", "EmbedThumbnail"):
                     self._update(job, status=STATUS_MERGING if job.fmt == "mp4" else STATUS_CONVERTING,
@@ -471,17 +555,7 @@ class DownloadManager:
 
             ydl.add_progress_hook(on_progress)
             ydl.add_postprocessor_hook(on_pp)
-            thumbs = [target.with_name(target.stem + ext) for ext in (".webp", ".jpg", ".png")]
-            thumbs = [t for t in thumbs if not t.exists()]  # 원래 있던 사용자 파일은 건드리지 않는다
-            try:
-                ydl.process_ie_result(info, download=True)
-            except DownloadError:
-                for t in thumbs:  # 실패하면 썸네일만 덩그러니 남지 않게
-                    try:
-                        t.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                raise
+            ydl.process_ie_result(info, download=True)
 
         if target.exists():
             self._update(job, status=STATUS_DONE, progress=100.0, speed="", message="")
