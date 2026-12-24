@@ -130,8 +130,9 @@ def main() -> int:
                 return EXIT_RESTART
             except updater.UpdateError as e:
                 print(f"[업데이트] {e} 현재 버전으로 계속합니다.", flush=True)
+        checker.start_periodic(check_now=False)  # 방금 확인했으므로 다음 간격부터
     else:
-        checker.check_in_background()
+        checker.start_periodic()
 
     state = {"ffmpeg": None, "ffmpeg_msg": "", "deno": None}
     state["ffmpeg"], state["ffmpeg_msg"] = setup_check.ensure_ffmpeg(
@@ -249,7 +250,7 @@ def main() -> int:
                 return jsonify(ok=False, error="다운로드가 진행 중입니다. 끝난 뒤에 업데이트하세요."), 409
             updating["on"] = True
         try:
-            new = updater.apply_update()
+            new = updater.apply_update(checker.current, checker.info()["latest"])
         except updater.UpdateError as e:
             updating["on"] = False
             return jsonify(ok=False, error=str(e)), 500

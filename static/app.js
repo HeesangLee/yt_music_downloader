@@ -348,12 +348,13 @@ $("btn-search-dl").addEventListener("click", async () => {
 });
 
 // ---------- 앱 업데이트
-let updateLater = false;
+let laterVersion = "";  // "나중에"를 누른 버전 (더 새로운 버전이 나오면 다시 알림)
+let installing = false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function renderAppUpdate(info) {
   $("app-version").textContent = `앱 버전 ${info.current}`;
-  $("app-update").hidden = !info.available || updateLater;
+  $("app-update").hidden = !info.available || info.latest === laterVersion;
   if (info.available) {
     $("app-update-title").textContent = `새 버전 ${info.latest}이(가) 있습니다 (현재 ${info.current}).`;
     $("app-update-notes").href = info.changelog_url;
@@ -383,7 +384,13 @@ async function waitForVersion(version) {
   $("app-update-msg").className = "hint err";
 }
 
-$("btn-app-update").addEventListener("click", async () => {
+// 설치 → 재시작 → 새로고침까지 한 번에
+async function installUpdate() {
+  if (installing) return;
+  installing = true;
+  $("btn-app-check").disabled = true;
+  $("app-update").hidden = false;
+  $("app-update").scrollIntoView({ block: "center" });
   const buttons = [$("btn-app-update"), $("btn-app-later")];
   const msg = $("app-update-msg");
   buttons.forEach((b) => { b.disabled = true; });
@@ -392,16 +399,22 @@ $("btn-app-update").addEventListener("click", async () => {
   let res;
   try { res = await api("/api/app-update/apply", {}); } catch (_) { res = { ok: false, error: "서버에 연결하지 못했습니다." }; }
   if (!res.ok) {
+    installing = false;
     buttons.forEach((b) => { b.disabled = false; });
+    $("btn-app-check").disabled = false;
     msg.className = "hint err";
     msg.textContent = res.error || "업데이트 실패";
     return;
   }
   msg.textContent = `${res.version} 설치 완료. 다시 시작하는 중… (자동으로 새로고침됩니다)`;
   waitForVersion(res.version);
-});
+}
 
-$("btn-app-later").addEventListener("click", () => { updateLater = true; $("app-update").hidden = true; });
+$("btn-app-update").addEventListener("click", installUpdate);
+$("btn-app-later").addEventListener("click", async () => {
+  $("app-update").hidden = true;
+  try { laterVersion = (await api("/api/app-update")).latest; } catch (_) { /* 다음 확인 때 다시 표시 */ }
+});
 
 $("btn-app-check").addEventListener("click", async () => {
   const btn = $("btn-app-check"), msg = $("app-check-msg");
@@ -410,10 +423,16 @@ $("btn-app-check").addEventListener("click", async () => {
   msg.textContent = "확인 중…";
   try {
     const info = await api("/api/app-update/check", {});
-    updateLater = false;
+    laterVersion = "";
     renderAppUpdate(info);
     msg.textContent = info.error || (info.available ? "새 버전이 있습니다." : "최신 버전입니다.");
     if (info.error) msg.className = "hint err";
+    else if (info.available && confirm(
+      `새 버전 ${info.latest}이(가) 있습니다 (현재 ${info.current}).\n지금 업데이트하고 다시 시작할까요?`)) {
+      msg.textContent = "";
+      installUpdate();
+      return;
+    }
   } catch (_) {
     msg.className = "hint err";
     msg.textContent = "서버에 연결하지 못했습니다.";
@@ -426,4 +445,7 @@ $("auto-update").addEventListener("change", () => api("/api/config", { auto_upda
 loadEnv();
 loadConfig();
 loadAppUpdate();
+// 서버가 주기적으로 확인한 결과를 화면에 반영 (탭으로 돌아왔을 때도)
+setInterval(() => { if (!installing) loadAppUpdate(); }, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !installing) loadAppUpdate(); });
 poll();

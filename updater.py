@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -23,6 +24,7 @@ REPO_URL = "https://github.com/HeesangLee/yt_music_downloader"
 VERSION_URL = "https://raw.githubusercontent.com/HeesangLee/yt_music_downloader/main/VERSION"
 ZIP_URL = "https://codeload.github.com/HeesangLee/yt_music_downloader/zip/refs/heads/main"
 BRANCH = "main"
+CHECK_INTERVAL = 60 * 60  # 실행 중 새 버전을 다시 확인하는 간격(초)
 
 MAX_ZIP = 20 * 1024 * 1024
 REQUIRED_FILES = {"VERSION", "app.py", "updater.py", "requirements.txt"}
@@ -194,9 +196,14 @@ def _apply_zip(current: str) -> str:
     return new
 
 
-def apply_update() -> str:
-    """새 버전을 설치하고 버전을 반환. 실패하면 UpdateError."""
+def apply_update(running: str = "", latest: str = "") -> str:
+    """새 버전을 설치하고 버전을 반환. 실패하면 UpdateError.
+
+    폴더의 파일이 이미 새 버전이면(직접 git pull 한 경우 등) 설치 없이 그 버전을 반환 → 재시작만 하면 된다.
+    """
     current = current_version()
+    if running and is_newer(current, running) and not is_newer(latest, current):
+        return current
     return _apply_git(current) if (BASE_DIR / ".git").exists() else _apply_zip(current)
 
 
@@ -219,15 +226,33 @@ class UpdateChecker:
         except UpdateError as e:
             error = str(e)
         with self._lock:
-            self._latest, self._error, self._checking = latest, error, False
+            self._error, self._checking = error, False
+            if latest:  # 잠깐 연결이 안 돼도 전에 찾은 새 버전 알림은 유지
+                self._latest = latest
         return bool(latest) and is_newer(latest, self.current)
 
-    def check_in_background(self) -> None:
-        with self._lock:
-            if self._checking:
-                return
-            self._checking = True
-        threading.Thread(target=self.check, name="update-check", daemon=True).start()
+    def start_periodic(self, check_now: bool = True) -> None:
+        """백그라운드에서 (바로 한 번 +) CHECK_INTERVAL마다 확인한다. 설치는 하지 않는다."""
+        if check_now:
+            with self._lock:
+                self._checking = True
+
+        def loop():
+            announced = ""
+            if not check_now:
+                time.sleep(CHECK_INTERVAL)
+            while True:
+                try:
+                    if self.check() and self.info()["latest"] != announced:
+                        announced = self.info()["latest"]
+                        print(f"[업데이트] 새 버전 {announced}이(가) 있습니다. 화면에서 업데이트할 수 있습니다.", flush=True)
+                except Exception as e:  # 예상 못 한 오류로 주기적 확인이 멈추지 않게
+                    print(f"[경고] 업데이트 확인 실패: {e!r}", flush=True)
+                    with self._lock:
+                        self._checking = False
+                time.sleep(CHECK_INTERVAL)
+
+        threading.Thread(target=loop, name="update-check", daemon=True).start()
 
     def info(self) -> dict:
         with self._lock:
