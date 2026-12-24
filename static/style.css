@@ -29,6 +29,7 @@ textarea, input[type=text], select { width: 100%; padding: 8px 10px; border: 1px
 textarea { resize: vertical; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
 .options { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-top: 10px; }
 .options label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.options label[hidden] { display: none; }
 .options .grow { flex: 1; min-width: min(240px, 100%); }
 .folder-row { gap: 6px; }
 .folder-row input { flex: 1; min-width: 0; }

@@ -17,8 +17,12 @@ from yt_dlp.utils import DownloadError
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 QUALITIES = ("128", "192", "320")
+FORMATS = ("mp3", "mp4")
+VIDEO_QUALITIES = ("720", "1080", "best")
 
 DEFAULT_CONFIG = {
+    "format": "mp3",
+    "video_quality": "1080",
     "quality": "192",
     "out_dir": str(Path.home() / "Downloads" / "yt_mp3"),
     "playlist": False,
@@ -47,6 +51,11 @@ def load_config() -> dict:
     if str(cfg.get("quality")) not in QUALITIES:
         cfg["quality"] = DEFAULT_CONFIG["quality"]
     cfg["quality"] = str(cfg["quality"])
+    if cfg["format"] not in FORMATS:
+        cfg["format"] = DEFAULT_CONFIG["format"]
+    cfg["video_quality"] = str(cfg["video_quality"])
+    if cfg["video_quality"] not in VIDEO_QUALITIES:
+        cfg["video_quality"] = DEFAULT_CONFIG["video_quality"]
     return cfg
 
 
@@ -137,10 +146,11 @@ def humanize_error(msg: str) -> str:
 STATUS_WAITING = "대기"
 STATUS_DOWNLOADING = "다운로드 중"
 STATUS_CONVERTING = "변환 중"
+STATUS_MERGING = "합치는 중"
 STATUS_DONE = "완료"
 STATUS_FAILED = "실패"
 STATUS_SKIPPED = "건너뜀"
-_ACTIVE = {STATUS_WAITING, STATUS_DOWNLOADING, STATUS_CONVERTING}
+_ACTIVE = {STATUS_WAITING, STATUS_DOWNLOADING, STATUS_CONVERTING, STATUS_MERGING}
 
 _ids = itertools.count(1)
 MAX_ATTEMPTS = 3
@@ -158,6 +168,9 @@ class Job:
     quality: str
     out_dir: str
     playlist: bool
+    fmt: str = "mp3"
+    video_quality: str = "1080"
+    label: str = ""  # 화면 표시용 (예: MP3 192k, MP4 1080p)
     id: int = field(default_factory=lambda: next(_ids))
     title: str = ""
     status: str = STATUS_WAITING
@@ -165,6 +178,13 @@ class Job:
     speed: str = ""
     message: str = ""
     filename: str = ""
+
+    def __post_init__(self):
+        if not self.label:
+            if self.fmt == "mp4":
+                self.label = "MP4 최고 화질" if self.video_quality == "best" else f"MP4 {self.video_quality}p"
+            else:
+                self.label = f"MP3 {self.quality}k"
 
     def public(self) -> dict:
         d = asdict(self)
@@ -198,6 +218,49 @@ def _fmt_speed(bps) -> str:
     return f"{bps:.1f} TB/s"
 
 
+# ---------------------------------------------------------------- 영상 형식 선택
+_STANDARD_HEIGHTS = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+
+
+def video_height(f: dict) -> int:
+    """유튜브 화질 등급(1080 등). 가로로 긴 영상(1920x804)이나 세로 영상(1080x1920)도 1080으로 본다."""
+    w, h = f.get("width") or 0, f.get("height") or 0
+    if not w or not h:
+        return int(h)
+    value = max(min(w, h), max(w, h) * 9 / 16)
+    nearest = min(_STANDARD_HEIGHTS, key=lambda s: abs(s - value))
+    return nearest if abs(nearest - value) <= nearest * 0.05 else round(value)
+
+
+def _has(f: dict, kind: str) -> bool:
+    return (f.get(kind) or "none") != "none"
+
+
+def pick_video_formats(formats: list[dict], quality: str) -> list[dict]:
+    """[영상, 소리] 또는 소리가 포함된 [영상]. 받을 수 있는 영상이 없으면 [].
+
+    formats는 yt-dlp가 나쁜 것 → 좋은 것 순으로 정렬한 목록.
+    """
+    indexed = list(enumerate(formats))
+    audios = [(i, f) for i, f in indexed if _has(f, "acodec") and not _has(f, "vcodec")]
+    videos = [(i, f, video_height(f)) for i, f in indexed
+              if _has(f, "vcodec") and video_height(f) and (audios or _has(f, "acodec"))]
+    if not videos:
+        return []
+    heights = {h for _, _, h in videos}
+    if quality != "best":  # 고른 화질 이하 중 최고. 전부 더 높으면 그중 가장 낮은 것
+        heights = {h for h in heights if h <= int(quality)} or {min(heights)}
+    top = max(heights)
+    # 같은 화질이면 호환성 좋은 H.264, 스트리밍(m3u8)보다 일반 파일, 그다음 yt-dlp 순서
+    _, video = max(((i, f) for i, f, h in videos if h == top), key=lambda x: (
+        x[1]["vcodec"].startswith("avc1"), str(x[1].get("protocol", "")).startswith("http"), x[0]))
+    if _has(video, "acodec"):
+        return [video]
+    _, audio = max(audios, key=lambda x: (  # 원래 언어 → AAC → 음질 순
+        x[1].get("language_preference") or -1, x[1]["acodec"].startswith("mp4a"), x[0]))
+    return [video, audio]
+
+
 class DownloadManager:
     def __init__(self, get_ffmpeg, get_config, get_deno=lambda: None):
         self._get_ffmpeg = get_ffmpeg  # () -> Path | None
@@ -210,8 +273,10 @@ class DownloadManager:
         threading.Thread(target=self._worker, name="downloader", daemon=True).start()
 
     # ---- 외부 API
-    def submit(self, urls: list[str], quality: str, out_dir: str, playlist: bool) -> list[Job]:
-        jobs = [Job(url=u, quality=quality, out_dir=out_dir, playlist=playlist) for u in urls]
+    def submit(self, urls: list[str], quality: str, out_dir: str, playlist: bool,
+               fmt: str = "mp3", video_quality: str = "1080") -> list[Job]:
+        jobs = [Job(url=u, quality=quality, out_dir=out_dir, playlist=playlist,
+                    fmt=fmt, video_quality=video_quality) for u in urls]
         with self._lock:
             self._jobs.extend(jobs)
             self._last_out_dir = out_dir
@@ -281,6 +346,10 @@ class DownloadManager:
             "retries": 5,
             "socket_timeout": 30,
         }
+        if job.fmt == "mp4":
+            opts["format"] = "bv*+ba/b"  # 정보 조회용. 실제 형식은 _download_one에서 고른다
+            opts["merge_output_format"] = "mp4"
+            opts["postprocessors"][0] = {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"}
         ff = self._get_ffmpeg()
         if ff:
             opts["ffmpeg_location"] = str(ff)
@@ -294,7 +363,7 @@ class DownloadManager:
     def _process(self, job: Job) -> None:
         ffmpeg = self._get_ffmpeg()
         if not ffmpeg:
-            self._update(job, status=STATUS_FAILED, message="ffmpeg가 없어 MP3로 변환할 수 없습니다. 상단 경고를 확인하세요.")
+            self._update(job, status=STATUS_FAILED, message="ffmpeg가 없어 받을 수 없습니다. 상단 경고를 확인하세요.")
             return
         out_dir = Path(job.out_dir).expanduser()
         try:
@@ -341,6 +410,7 @@ class DownloadManager:
             if not url:
                 continue
             children.append(Job(url=url, quality=job.quality, out_dir=job.out_dir, playlist=False,
+                                fmt=job.fmt, video_quality=job.video_quality,
                                 title=e.get("title") or ""))
         with self._lock:
             idx = self._jobs.index(job) + 1
@@ -348,41 +418,75 @@ class DownloadManager:
             job.title = f"[재생목록] {info.get('title') or job.url}"
             job.status = STATUS_DONE
             job.progress = 100.0
-            job.message = f"{len(children)}곡을 대기열에 추가했습니다."
+            job.message = f"{len(children)}개를 대기열에 추가했습니다."
         for c in children:
             self._queue.put(c)
 
     def _download_one(self, job: Job, info: dict, opts: dict) -> None:
         title = info.get("title") or job.url
-        with yt_dlp.YoutubeDL({**opts, "extract_flat": False}) as ydl:
-            target = Path(ydl.prepare_filename(info)).with_suffix(".mp3")
+        opts = {**opts, "extract_flat": False}
+        weights: dict[str, float] = {}  # 영상+소리를 따로 받을 때 진행률 막대에서 차지하는 비율
+        if job.fmt == "mp4":
+            picked = pick_video_formats(info.get("formats") or [], job.video_quality)
+            if not picked:
+                self._update(job, title=title, status=STATUS_FAILED, message="받을 수 있는 영상 형식이 없습니다.")
+                return
+            height = video_height(picked[0])
+            opts["format"] = "+".join(f["format_id"] for f in picked)
+            # 같은 영상을 다른 화질로도 받을 수 있게 실제 화질을 파일명에 넣는다
+            opts["outtmpl"] = f"%(title)s [{height}p].%(ext)s"
+            self._update(job, label=f"MP4 {height}p")
+            sizes = [f.get("filesize") or f.get("filesize_approx") or 0 for f in picked]
+            if len(picked) == 2:
+                video_share = sizes[0] / sum(sizes) if all(sizes) else 0.9
+                weights = {picked[0]["format_id"]: video_share, picked[1]["format_id"]: 1 - video_share}
+        finished: set[str] = set()
+
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            target = Path(ydl.prepare_filename(info)).with_suffix(f".{job.fmt}")
             self._update(job, title=title, filename=target.name, message="")
             if target.exists():
                 self._update(job, status=STATUS_SKIPPED, progress=100.0, message="이미 있음")
                 return
 
             def on_progress(d):
+                part = (d.get("info_dict") or {}).get("format_id")
+                before = sum(weights[p] for p in finished if p != part) * 100
                 if d.get("status") == "downloading":
                     total = d.get("total_bytes") or d.get("total_bytes_estimate")
-                    pct = (d.get("downloaded_bytes", 0) / total * 100) if total else job.progress
+                    pct = (before + d.get("downloaded_bytes", 0) / total * 100 * weights.get(part, 1)
+                           if total else job.progress)
                     self._update(job, status=STATUS_DOWNLOADING, progress=min(pct, 99.0),
                                  speed=_fmt_speed(d.get("speed")))
                 elif d.get("status") == "finished":
-                    self._update(job, progress=100.0, speed="")
+                    if part in weights:
+                        finished.add(part)
+                    self._update(job, progress=min(before + 100 * weights.get(part, 1), 100.0), speed="")
 
             def on_pp(d):
                 if d.get("status") == "started" and d.get("postprocessor") in (
-                        "ExtractAudio", "Metadata", "EmbedThumbnail", "FFmpegExtractAudio"):
-                    self._update(job, status=STATUS_CONVERTING, progress=100.0, speed="")
+                        "ExtractAudio", "Merger", "VideoRemuxer", "Metadata", "EmbedThumbnail"):
+                    self._update(job, status=STATUS_MERGING if job.fmt == "mp4" else STATUS_CONVERTING,
+                                 progress=100.0, speed="")
 
             ydl.add_progress_hook(on_progress)
             ydl.add_postprocessor_hook(on_pp)
-            ydl.process_ie_result(info, download=True)
+            thumbs = [target.with_name(target.stem + ext) for ext in (".webp", ".jpg", ".png")]
+            thumbs = [t for t in thumbs if not t.exists()]  # 원래 있던 사용자 파일은 건드리지 않는다
+            try:
+                ydl.process_ie_result(info, download=True)
+            except DownloadError:
+                for t in thumbs:  # 실패하면 썸네일만 덩그러니 남지 않게
+                    try:
+                        t.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
 
         if target.exists():
             self._update(job, status=STATUS_DONE, progress=100.0, speed="", message="")
         else:
-            self._update(job, status=STATUS_FAILED, speed="", message="MP3 파일이 만들어지지 않았습니다.")
+            self._update(job, status=STATUS_FAILED, speed="", message=f"{job.fmt.upper()} 파일이 만들어지지 않았습니다.")
 
 
 # ---------------------------------------------------------------- 검색

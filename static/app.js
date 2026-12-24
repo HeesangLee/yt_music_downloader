@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const STATUS_CLASS = { "대기": "s-wait", "다운로드 중": "s-active", "변환 중": "s-active",
+const STATUS_CLASS = { "대기": "s-wait", "다운로드 중": "s-active", "변환 중": "s-active", "합치는 중": "s-active",
   "완료": "s-done", "실패": "s-fail", "건너뜀": "s-skip" };
 
 async function api(path, body) {
@@ -68,8 +68,24 @@ function renderFfmpeg(env) {
   $("ffmpeg-hint").textContent = env.ffmpeg_hint || "";
 }
 
+// 형식에 따라 음질/화질 칸을 바꿔 보여준다
+function renderFormat() {
+  const video = $("format").value === "mp4";
+  $("quality-box").hidden = video;
+  $("video-quality-box").hidden = !video;
+  $("best-hint").hidden = !(video && $("video-quality").value === "best");
+}
+
+function downloadOptions() {
+  return { format: $("format").value, quality: $("quality").value,
+    video_quality: $("video-quality").value, out_dir: $("out-dir").value };
+}
+
 async function loadConfig() {
   const cfg = await api("/api/config");
+  $("format").value = cfg.format || "mp3";
+  $("video-quality").value = cfg.video_quality || "1080";
+  renderFormat();
   $("quality").value = cfg.quality || "192";
   $("out-dir").value = cfg.out_dir || "";
   $("playlist").checked = !!cfg.playlist;
@@ -81,7 +97,7 @@ let saveTimer = null;
 function saveOptionsSoon() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => api("/api/config", {
-    quality: $("quality").value, out_dir: $("out-dir").value, playlist: $("playlist").checked,
+    ...downloadOptions(), playlist: $("playlist").checked,
   }), 400);
 }
 
@@ -103,7 +119,7 @@ function renderJobs(state) {
       const sub = j.message ? `<small>${escapeHtml(j.message)}</small>` : "";
       const retry = j.status === "실패" ? `<button class="ghost small retry" data-id="${j.id}">다시 시도</button>` : "";
       return `<tr class="${STATUS_CLASS[j.status] || ""}">
-        <td class="title" title="${escapeHtml(j.filename || j.url)}">${escapeHtml(j.title)}${sub}</td>
+        <td class="title" title="${escapeHtml(j.filename || j.url)}">${escapeHtml(j.title)}<small>${escapeHtml(j.label)}</small>${sub}</td>
         <td><span class="st">${escapeHtml(j.status)}</span>${retry}</td>
         <td><div class="bar"><i style="width:${Math.max(0, Math.min(100, j.progress)).toFixed(1)}%"></i></div></td>
         <td class="speed">${escapeHtml(j.speed)}</td></tr>`;
@@ -137,7 +153,7 @@ $("btn-download").addEventListener("click", async () => {
   const btn = $("btn-download");
   btn.disabled = true;
   const res = await api("/api/download", {
-    urls: valid, quality: $("quality").value, out_dir: $("out-dir").value, playlist: $("playlist").checked,
+    urls: valid, ...downloadOptions(), playlist: $("playlist").checked,
   });
   btn.disabled = false;
   if (!res.ok) { showUrlMsg(res.error || "요청 실패", true); return; }
@@ -153,7 +169,8 @@ $("urls").addEventListener("input", () => {
   showUrlMsg(`유효 ${valid.length}개` + (invalid.length ? ` · 잘못된 링크 ${invalid.length}개 (제외됨)` : ""), invalid.length > 0);
 });
 
-["quality", "playlist"].forEach((id) => $(id).addEventListener("change", saveOptionsSoon));
+["format", "video-quality"].forEach((id) => $(id).addEventListener("change", renderFormat));
+["format", "video-quality", "quality", "playlist"].forEach((id) => $(id).addEventListener("change", saveOptionsSoon));
 $("out-dir").addEventListener("change", saveOptionsSoon);
 
 $("btn-choose").addEventListener("click", async () => {
@@ -320,12 +337,12 @@ $("btn-search-dl").addEventListener("click", async () => {
   const btn = $("btn-search-dl");
   btn.disabled = true;
   const res = await api("/api/download", {
-    urls, quality: $("quality").value, out_dir: $("out-dir").value, playlist: false,
+    urls, ...downloadOptions(), playlist: false,
   });
   if (!res.ok) { showSearchMsg(res.error || "요청 실패", true); updateSearchButtons(); return; }
   urls.forEach((u) => search.added.add(u));
   $("search-results").querySelectorAll("input:checked").forEach((b) => { b.checked = false; });
-  showSearchMsg(`${res.added}곡을 대기열에 추가했습니다.`, false);
+  showSearchMsg(`${res.added}개를 대기열에 추가했습니다.`, false);
   renderSearch();
   pollDelay = 300;
 });

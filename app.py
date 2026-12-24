@@ -200,6 +200,14 @@ def main() -> int:
             if str(data["quality"]) not in dl.QUALITIES:
                 return jsonify(ok=False, error="음질은 128/192/320 중 하나여야 합니다."), 400
             config["quality"] = str(data["quality"])
+        if "format" in data:
+            if data["format"] not in dl.FORMATS:
+                return jsonify(ok=False, error="형식은 mp3/mp4 중 하나여야 합니다."), 400
+            config["format"] = data["format"]
+        if "video_quality" in data:
+            if str(data["video_quality"]) not in dl.VIDEO_QUALITIES:
+                return jsonify(ok=False, error="화질은 720/1080/best 중 하나여야 합니다."), 400
+            config["video_quality"] = str(data["video_quality"])
         if "out_dir" in data and str(data["out_dir"]).strip():
             config["out_dir"] = str(Path(str(data["out_dir"]).strip()).expanduser())
         if "playlist" in data:
@@ -262,17 +270,24 @@ def main() -> int:
         quality = str(data.get("quality") or config["quality"])
         if quality not in dl.QUALITIES:
             return jsonify(ok=False, error="음질은 128/192/320 중 하나여야 합니다."), 400
+        fmt = data.get("format") or config["format"]
+        if fmt not in dl.FORMATS:
+            return jsonify(ok=False, error="형식은 mp3/mp4 중 하나여야 합니다."), 400
+        video_quality = str(data.get("video_quality") or config["video_quality"])
+        if video_quality not in dl.VIDEO_QUALITIES:
+            return jsonify(ok=False, error="화질은 720/1080/best 중 하나여야 합니다."), 400
         out_dir = str(data.get("out_dir") or config["out_dir"]).strip()
         playlist = bool(data.get("playlist", False))
         if not valid:
             return jsonify(ok=False, error="유효한 유튜브 링크가 없습니다.", invalid=invalid), 400
         # 마지막 사용 옵션을 설정으로 저장
-        config.update(quality=quality, out_dir=str(Path(out_dir).expanduser()), playlist=playlist)
+        config.update(format=fmt, quality=quality, video_quality=video_quality,
+                      out_dir=str(Path(out_dir).expanduser()), playlist=playlist)
         dl.save_config(config)
         with update_lock:
             if updating["on"]:
                 return jsonify(ok=False, error="앱을 업데이트하는 중입니다. 잠시 후 다시 시도하세요."), 409
-            jobs = manager.submit(valid, quality, config["out_dir"], playlist)
+            jobs = manager.submit(valid, quality, config["out_dir"], playlist, fmt, video_quality)
         return jsonify(ok=True, added=len(jobs), invalid=invalid)
 
     @app.post("/api/search")

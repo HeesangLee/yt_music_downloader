@@ -221,7 +221,7 @@ if ($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-O
 $owner.Dispose()
 """
 
-FOLDER_PROMPT = "MP3를 저장할 폴더를 선택하세요"
+FOLDER_PROMPT = "파일을 저장할 폴더를 선택하세요"
 
 
 def choose_folder(initial: str | None = None) -> tuple[str | None, str]:

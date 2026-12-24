@@ -30,7 +30,7 @@
     </section>
 
     <section id="ffmpeg-banner" class="banner" hidden>
-      <strong>ffmpeg를 찾지 못했습니다.</strong> MP3 변환에 꼭 필요합니다.
+      <strong>ffmpeg를 찾지 못했습니다.</strong> MP3 변환과 영상 합치기에 꼭 필요합니다.
       <p id="ffmpeg-hint" class="hint"></p>
       <div class="row">
         <input id="ffmpeg-path" type="text" placeholder="ffmpeg 실행파일 또는 bin 폴더 경로">
@@ -69,7 +69,20 @@
       <p id="url-msg" class="hint"></p>
 
       <div class="options">
-        <label>음질
+        <label>형식
+          <select id="format">
+            <option value="mp3">음원 (MP3)</option>
+            <option value="mp4">영상 (MP4)</option>
+          </select>
+        </label>
+        <label id="video-quality-box" hidden>화질
+          <select id="video-quality">
+            <option value="720">720p</option>
+            <option value="1080">1080p</option>
+            <option value="best">최고 화질</option>
+          </select>
+        </label>
+        <label id="quality-box">음질
           <select id="quality">
             <option value="128">128 kbps</option>
             <option value="192">192 kbps</option>
@@ -84,6 +97,7 @@
         </label>
         <label class="check"><input id="playlist" type="checkbox"> 재생목록 전체 받기</label>
       </div>
+      <p id="best-hint" class="hint" hidden>1440p·4K 영상은 용량이 크고, QuickTime 같은 기본 플레이어에서 재생되지 않을 수 있습니다.</p>
       <div class="row end">
         <button id="btn-download" class="primary">다운로드</button>
       </div>

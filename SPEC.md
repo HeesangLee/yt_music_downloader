@@ -78,6 +78,12 @@ yt_music_downloader/
 - git 폴더는 fast-forward만(수정된 파일이 있으면 중단), ZIP 폴더는 검증 후 파일 교체(실패 시 되돌림)
 - 설치 후 requirements 재설치 → 같은 포트로 재시작 → 페이지 새로고침
 
+### 3.8 영상(MP4) 다운로드 (추가, 2026-12-24)
+- 형식 선택: 음원 MP3(기본) / 영상 MP4. 화질 720p / 1080p(기본) / 최고 화질
+- 고른 화질 이하 최고 화질, 같은 화질이면 H.264 + AAC 우선. 재인코딩 없이 ffmpeg로 합침
+- 화질 등급은 가로·세로를 함께 보고 계산 (1920x804, 1080x1920도 1080p)
+- 파일명 `제목 [실제 화질].mp4`, 진행률은 영상+소리 합산, 상태값 "합치는 중" 추가
+
 ## 4. 의존성 자동 설치 (setup_check.py)
 실행 순서 (app.py 시작 시):
 1. Python 패키지(flask, yt-dlp) 확인 → 없으면 `sys.executable -m pip install` 로 설치
@@ -110,7 +116,7 @@ yt_music_downloader/
 - `host="127.0.0.1"` 고정 (외부 접속 차단)
 - API:
   - `GET /` — GUI
-  - `POST /api/download` — {urls, quality, out_dir, playlist}
+  - `POST /api/download` — {urls, format, quality, video_quality, out_dir, playlist}
   - `GET /api/status` — 작업 목록과 진행 상태
   - `GET /api/env` — yt-dlp 버전, ffmpeg 경로/감지 여부
   - `POST /api/open-folder`
